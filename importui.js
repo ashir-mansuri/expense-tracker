@@ -7,6 +7,7 @@ import { icon } from './icons.js';
 import { readFileInput, readPasted } from './reader.js';
 import { analyse, isOwnExport, markDuplicates } from './statement.js';
 import { buildIndex, categorise } from './categorize.js';
+import { catStyle, catIcon } from './catstyle.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -387,7 +388,8 @@ const VIEWS = {
   },
 
   busy() {
-    return { title: 'Add transactions', back: 'Cancel', body: `<div class="busy"><div class="spin"></div><p>${esc(st.busy)}</p></div>` };
+    // A skeleton of the review screen while the file is read (no spinner); the words say what is happening.
+    return { title: 'Add transactions', back: 'Cancel', body: `<div class="busy" aria-busy="true"><p role="status">${esc(st.busy)}</p><div class="skel-card" aria-hidden="true"><div class="skel" style="width:45%;height:26px"></div><div class="skel" style="width:70%;height:14px"></div><div class="boot-row"><div class="skel" style="height:40px"></div><div class="skel" style="height:40px"></div></div></div>${'<div class="skel-row" aria-hidden="true"><span class="skel av"></span><span class="skel-lines"><span class="skel" style="width:60%"></span><span class="skel" style="width:35%"></span></span><span class="skel" style="width:64px"></span></div>'.repeat(4)}</div>` };
   },
 
   password() {
@@ -501,7 +503,7 @@ function groupHTML(g) {
     <button class="group-main" data-f="toggle" data-g="${esc(g.id)}" aria-expanded="${open}"><span class="avatar">${esc(letter)}</span>
       <span class="gtxt"><span class="gname">${esc(g.name)}</span><span class="gsub">${sub}${warn}</span></span>
       <span class="gamt num ${g.type === 'Income' ? 'in' : ''}">${g.type === 'Income' ? '+' : ''}${money(g.total)}</span></button>
-    <label class="gcat"><span>${esc(g.cat)}${g.differ ? ` <i>+${g.differ} differ</i>` : ''}</span>${icon('chevD')}${src ? `<em class="src">${src}</em>` : ''}<select data-f="gcat" data-g="${esc(g.id)}" aria-label="Category for ${esc(g.name)}">${catOptions(g.type, g.cat)}</select></label>
+    <label class="gcat" style="${catStyle(g.cat)}">${icon(catIcon(g.cat), 'cat-ic')}<span>${esc(g.cat)}${g.differ ? ` <i>+${g.differ} differ</i>` : ''}</span>${icon('chevD')}${src ? `<em class="src">${src}</em>` : ''}<select data-f="gcat" data-g="${esc(g.id)}" aria-label="Category for ${esc(g.name)}">${catOptions(g.type, g.cat)}</select></label>
     ${open ? `<div class="gitems">${g.rows.map((r) => itemHTML(r, false)).join('')}</div>` : ''}
   </div>`;
 }

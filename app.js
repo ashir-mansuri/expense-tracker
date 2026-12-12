@@ -10,11 +10,29 @@ import { buildWorkbook, excelDate } from './xlsx.js';
 import { initEntry, entryHTML } from './entry.js';
 import { sealText, openText, looksEncrypted, available as vaultAvailable } from './vault.js';
 import { groupPeople, totalsByCurrency, repayPlan, suggestRepayments, reminderText, leftOf, paidOf, personKey } from './owed.js';
+import { catColor, catIcon, catStyle } from './catstyle.js';
+import { Pill, Stack, tabIcon, bindTitle, growMenu, holdForShortcuts, bindSwipeTabs, bindSheetDrag } from './nav.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const money = (v, code = cur()) => A.fmtMoney(v, code);
 const signed = (v, code = cur()) => A.fmtSigned(v, code);
+// The same text as money(), with the decimals wrapped so the big figures can set them smaller. Display only.
+function moneyHTML(v, code = cur()) {
+  try {
+    let out = '', dec = '';
+    for (const p of new Intl.NumberFormat(undefined, { style: 'currency', currency: code }).formatToParts(v)) {
+      if (p.type === 'decimal' || p.type === 'fraction') { dec += p.value; continue; }
+      if (dec) { out += `<span class="dec">${esc(dec)}</span>`; dec = ''; }
+      out += esc(p.value);
+    }
+    return dec ? `${out}<span class="dec">${esc(dec)}</span>` : out;
+  } catch { return esc(money(v, code)); }
+}
+// A category's icon on a tint of its own colour.
+const catBadge = (name, extra = '') => `<span class="ic-wrap cat ${extra}" style="${catStyle(name)}">${icon(catIcon(name))}</span>`;
+// Animations follow the phone's "reduce motion" setting.
+const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const home = () => store.settings.homeCurrency;
 const showAll = () => !!(store.settings.showAll && home() && hasRates());
 const cur = () => (showAll() ? home() : store.settings.currency);
@@ -52,9 +70,12 @@ const ui = {
   tx: { search: '', type: 'All', category: '', day: '' },
   locked: false,
   pickedInitial: false,
-  report: null,
-  year: null,
+  insightsPage: 0, // which Insights page is showing (Overview, Spending, Trends)
 };
+// The four sections in the floating pill; everything else opens as a screen pushed on top (swipe right or Back to return).
+const ROOT = ['dashboard', 'transactions', 'insights', 'settings'];
+const ROOT_LABEL = { dashboard: 'Home', transactions: 'Activity', insights: 'Insights', settings: 'More' };
+const WIDE = '(min-width: 900px)';
 
 // ---------- helpers
 function dialog({ title = '', message = '', buttons = [], stack = false }) {
@@ -62,14 +83,18 @@ function dialog({ title = '', message = '', buttons = [], stack = false }) {
     const wrap = document.createElement('div');
     wrap.className = 'modal-backdrop';
     wrap.innerHTML = `<div class="modal" role="alertdialog">${title ? `<h3>${esc(title)}</h3>` : ''}<p>${esc(message)}</p><div class="modal-actions${stack ? ' stack' : ''}">${buttons.map((b, i) => `<button class="${b.danger ? 'danger' : b.primary ? 'primary' : ''}" data-i="${i}">${esc(b.label)}</button>`).join('')}</div></div>`;
+    const back = document.activeElement;
     document.body.appendChild(wrap);
+    growFrom(wrap.querySelector('.modal'), true);
     requestAnimationFrame(() => wrap.classList.add('show'));
+    wrap.querySelector('button[data-i]')?.focus({ preventScroll: true }); // the first button (usually Cancel), so Enter never deletes by accident
     wrap.addEventListener('click', (e) => {
       const b = e.target.closest('button[data-i]');
       if (!b && e.target !== wrap) return;
       const value = b ? buttons[+b.dataset.i].value : false;
       wrap.classList.remove('show');
       setTimeout(() => wrap.remove(), 200);
+      if (back && back.isConnected) back.focus({ preventScroll: true });
       resolve(value);
     });
   });
@@ -88,10 +113,12 @@ function askPassword({ title, message, confirmText = 'Continue', again = false, 
       ${field('pw1', 'Password', again ? 'new-password' : 'current-password')}${again ? field('pw2', 'Type it again', 'new-password') : ''}
       <p class="modal-err" id="pw-err" role="alert"></p>
       <div class="modal-actions"><button data-i="0">Cancel</button><button class="primary" data-i="1">${esc(confirmText)}</button></div></div>`;
+    const back = document.activeElement;
     document.body.appendChild(wrap);
+    growFrom(wrap.querySelector('.modal'), true);
     requestAnimationFrame(() => { wrap.classList.add('show'); wrap.querySelector('#pw1').focus(); });
     const err = wrap.querySelector('#pw-err');
-    const close = (v) => { wrap.classList.remove('show'); setTimeout(() => wrap.remove(), 200); resolve(v); };
+    const close = (v) => { wrap.classList.remove('show'); setTimeout(() => wrap.remove(), 200); if (back && back.isConnected) back.focus({ preventScroll: true }); resolve(v); };
     let busy = false;
     const submit = async () => {
       if (busy) return;
@@ -163,19 +190,31 @@ function monthNav(key, scope) {
 const onIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const LOOKS = ['indigo', 'gold', 'cobalt', 'obsidian'];
 const lookOf = () => (LOOKS.includes(store.settings.look) ? store.settings.look : 'indigo');
-const isObsidian = () => lookOf() === 'obsidian';
-// the two newer looks share the "Exp Tracker" title and the Total balance card
+// the two newer looks keep their "Exp Tracker" title (every look now has the Total balance card)
 const isPremium = () => lookOf() === 'cobalt' || lookOf() === 'obsidian';
 
-// The dark band at the top of every screen: title, actions and (on Home) the month and its headline figure.
-function mast(title, { left = '', actions = '', nav = '', hero = '', swipe = false } = {}) {
+// The top of a section: a bar that stays put, and a large title that scrolls with the page and lands in the bar as it
+// leaves (nav.js bindTitle). Only the large title is a heading for screen readers; the bar's copy is decorative.
+function mast(title, { left = '', actions = '', nav = '', hero = '', swipe = false, large = true } = {}) {
   if (isPremium() && title === 'Expenses') title = 'Exp Tracker';
-  return `<header class="mast" ${swipe ? 'data-swipe="month"' : ''}><div class="mast-top">${left}<h1>${esc(title)}</h1><div class="mast-actions">${actions}</div></div>${nav}${hero}</header>`;
+  const below = nav || hero ? `<div class="mast-body ${swipe ? ui.slide : ''}" ${swipe ? 'data-swipe="month"' : ''}>${nav}${hero}</div>` : '';
+  return `<header class="topbar"><div class="plate" aria-hidden="true"></div><div class="bar-lead">${left}</div>${large ? `<span class="bar-title" aria-hidden="true">${esc(title)}</span>` : `<h1 class="bar-title static">${esc(title)}</h1>`}<div class="bar-trail">${actions}</div></header>${large ? `<h1 class="large-title">${esc(title)}</h1>` : ''}${below}`;
 }
+// The currency button grows into its list (N3) instead of opening a separate picker.
 function currencyBtn() {
-  const all = home() && hasRates() ? `<option value="ALL" ${showAll() ? 'selected' : ''}>All currencies, in ${home()}</option>` : '';
-  const opts = CURRENCIES.map((c) => `<option value="${c.code}" ${!showAll() && c.code === cur() ? 'selected' : ''}>${c.name} (${c.code})</option>`).join('');
-  return `<div class="select-wrap pill-btn ${showAll() ? 'gold' : ''}">${showAll() ? 'All · ' + esc(home()) : esc(cur())}<select data-action="set-currency" aria-label="Currency">${all}${opts}</select></div>`;
+  const label = showAll() ? 'All · ' + esc(home()) : esc(cur());
+  return `<button class="pill-btn cur-btn ${showAll() ? 'gold' : ''}" data-action="currency-menu" aria-haspopup="menu" aria-expanded="false" aria-label="Currency: ${showAll() ? 'all currencies in ' + esc(home()) : esc(cur())}">${label}${icon('chevD', 'ic-sm')}</button>`;
+}
+function openCurrencyMenu(btn) {
+  const items = [];
+  if (home() && hasRates()) items.push({ id: 'ALL', label: `All currencies, in ${home()}`, checked: showAll(), icon: icon('globe') }, { divider: true });
+  for (const c of CURRENCIES) items.push({ id: c.code, label: c.name, hint: c.code, checked: !showAll() && c.code === cur() });
+  growMenu({ trigger: btn, label: 'Currency', items, width: 280, onSelect: (it) => setViewCurrency(it.id) });
+}
+function setViewCurrency(value) {
+  if (value === 'ALL') store.setSetting('showAll', true);
+  else { store.state.settings.showAll = false; store.setSetting('currency', value); }
+  ui.pickedInitial = false;
 }
 const importBtn = () => `<button class="pill-btn icon-only" data-action="import-open" aria-label="Add a bank statement">${icon('import')}</button>`;
 
@@ -185,11 +224,10 @@ function tileHTML(t) {
 
 // A category with its colour, amount and a thin share bar.
 function catRow(item, clickable) {
-  const color = C.slotColor(item.slot);
-  const inner = `<div class="line"><span class="ic-wrap">${icon(A.iconFor(item.name))}</span>
-      <span class="name">${esc(item.name)}</span><span class="amt num">${money(item.total)}</span></div>
-    <div class="bar" style="height:4px"><div class="bar-fill" style="width:${(item.share * 100).toFixed(1)}%;background:var(--tint)"></div></div>`;
-  return clickable ? `<button class="cat-row" style="--tint:${color}" data-action="show-category" data-category="${esc(item.name)}">${inner}</button>` : `<div class="cat-row" style="--tint:${color}">${inner}</div>`;
+  const inner = `<div class="line">${catBadge(item.name)}
+      <span class="name">${esc(item.name)}</span><span class="pct num">${A.fmtPct(item.share)}</span><span class="amt num">${money(item.total)}</span></div>
+    <div class="bar" style="height:6px"><div class="bar-fill" style="width:${(item.share * 100).toFixed(1)}%;background:var(--cat)"></div></div>`;
+  return clickable ? `<button class="cat-row" style="${catStyle(item.name)}" data-action="show-category" data-category="${esc(item.name)}">${inner}</button>` : `<div class="cat-row" style="${catStyle(item.name)}">${inner}</div>`;
 }
 
 function breakdownCard(title, totals, { limit = 6, showAllAction = 'show-category-all' } = {}) {
@@ -202,11 +240,11 @@ function breakdownCard(title, totals, { limit = 6, showAllAction = 'show-categor
 function budgetCard(budgets) {
   const spent = budgets.reduce((a, b) => a + b.spent, 0), limit = budgets.reduce((a, b) => a + b.limit, 0);
   const rows = budgets.map((b) => {
-    const fill = b.ratio >= 1 ? 'warn' : b.ratio >= 0.8 ? 'silver' : 'gold';
-    const color = b.ratio >= 1 ? 'var(--bad)' : b.ratio >= 0.8 ? 'var(--ink-2)' : 'var(--accent)';
+    // the same thresholds as before: 80% used turns amber (a warning), 100% turns red (over)
+    const state = b.ratio >= 1 ? 'over' : b.ratio >= 0.8 ? 'near' : 'ok';
     const carried = b.carried > 0 ? ` · incl. ${money(b.carried)} carried over` : '';
-    return `<div class="budget"><div class="line"><span style="color:${color}">${icon(A.iconFor(b.name))}</span><span class="name">${esc(b.name)}</span><span class="amt num">${money(b.spent)} / ${money(b.limit)}</span></div>
-      ${C.bar(b.ratio, { fill, height: 8 })}<div class="sub"><span>${A.fmtPct(b.ratio)} used${carried}</span><span>${b.remaining >= 0 ? money(b.remaining) + ' left' : money(-b.remaining) + ' over'}</span></div></div>`;
+    return `<div class="budget ${state}"><div class="line">${catBadge(b.name, 'sm')}<span class="name">${esc(b.name)}</span><span class="amt num">${money(b.spent)} <span class="of">/ ${money(b.limit)}</span></span></div>
+      ${C.bar(b.ratio, { fill: state === 'over' ? 'warn' : state === 'near' ? 'near' : 'gold', height: 8 })}<div class="sub"><span>${A.fmtPct(b.ratio)} used${carried}</span><span class="left">${b.remaining >= 0 ? money(b.remaining) + ' left' : money(-b.remaining) + ' over'}</span></div></div>`;
   }).join('');
   return `<section class="card"><div class="card-head"><h2>Budgets</h2><span class="meta num">${money(spent)} of ${money(limit)}</span></div>${rows}</section>`;
 }
@@ -224,7 +262,7 @@ function billsCard() {
   if (!bills.length) return '';
   const amt = (r) => (showAll() ? convert(r.amount, r.currency, cur()) : r.amount);
   const out = bills.filter((b) => b.rule.type === 'Expense').reduce((a, b) => a + amt(b.rule), 0);
-  const rows = bills.slice(0, 5).map((b) => `<div class="line-item"><span class="ic-wrap ${b.rule.type === 'Income' ? 'income' : 'expense'}">${icon(A.iconFor(b.rule.category))}</span><div class="txt"><div class="t">${esc(b.rule.desc || b.rule.category)}</div><div class="s">${b.inDays === 0 ? 'Today' : b.inDays === 1 ? 'Tomorrow' : `In ${b.inDays} days`} · ${esc(A.fmtDay(b.due))}</div></div><span class="amt num ${b.rule.type === 'Income' ? 'pos' : ''}">${b.rule.type === 'Income' ? '+' : '−'}${money(amt(b.rule))}</span></div>`).join('');
+  const rows = bills.slice(0, 5).map((b) => `<div class="line-item">${catBadge(b.rule.category)}<div class="txt"><div class="t">${esc(b.rule.desc || b.rule.category)}</div><div class="s">${b.inDays === 0 ? 'Today' : b.inDays === 1 ? 'Tomorrow' : `In ${b.inDays} days`} · ${esc(A.fmtDay(b.due))}</div></div><span class="amt num ${b.rule.type === 'Income' ? 'pos' : 'neg'}">${b.rule.type === 'Income' ? '+' : '−'}${money(amt(b.rule))}</span></div>`).join('');
   const balance = store.accounts.length ? totalAccountBalance() : null;
   const after = balance !== null && out > 0 ? `<p class="caption">Accounts after these bills: ${money(balance - out)}</p>` : '';
   return `<section class="card"><div class="card-head"><h2>Next 14 days</h2><span class="meta num">${out > 0 ? money(out) + ' due' : ''}</span></div>${rows}${after}</section>`;
@@ -255,46 +293,62 @@ function accountsCard() {
 }
 
 // ---------- Home
-// The headline figure drops the cents once it is big, so it always fits on one line.
-function heroMoney(v) {
-  const big = Math.abs(v) >= 1000;
-  try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: cur(), maximumFractionDigits: big ? 0 : 2, minimumFractionDigits: big ? 0 : 2 }).format(v); } catch { return money(v); }
-}
-
-// The Obsidian headline figure is monospaced, so its width is predictable: shrink it until it fits inside its card.
-// Obsidian sets amounts in a fixed-width font, which leaves a wide gap around commas and dots; in the big figure they are drawn tighter
-const heroText = (t) => (isObsidian() ? esc(t).replace(/[,.]/g, '<span class="sep">$&</span>') : esc(t));
-function heroFit(text, max) {
-  const room = Math.max(160, ($('#app')?.clientWidth || window.innerWidth) - 80);
-  return Math.max(20, Math.min(max, Math.floor(room / (text.length * 0.6))));
-}
-
-function heroHTML(s) {
-  const text = heroMoney(s.expense);
-  const size = text.length <= 8 ? 46 : text.length <= 10 ? 40 : text.length <= 12 ? 35 : 30;
+// Total balance (this month's income minus its spending) is the headline when the month has income; otherwise it is Total spent,
+// as before. Underneath: income, expenses and what is left of the month's budgets, then the month as one bar of categories.
+function heroHTML(s, budgets = []) {
   const slices = A.slices(s.expenseByCategory);
   const total = slices.reduce((a, x) => a + x.total, 0);
+  const colorOf = (sl) => (sl.slot === null ? C.OTHER : catColor(sl.name));
   const segs = total > 0 ? slices.map((sl) => (sl.slot === null
-    ? `<span class="seg" style="flex:${sl.total.toFixed(2)} 1 0;background:${C.slotColor(null)}" title="Other categories"></span>`
-    : `<button class="seg" data-action="show-category" data-category="${esc(sl.name)}" style="flex:${sl.total.toFixed(2)} 1 0;background:${C.slotColor(sl.slot)}" aria-label="${esc(sl.name)}"></button>`)).join('') : '';
-  const legend = slices.slice(0, 4).map((sl) => `<${sl.slot === null ? 'span' : 'button data-action="show-category" data-category="' + esc(sl.name) + '"'} class="lg"><span class="dot" style="background:${C.slotColor(sl.slot)}"></span>${esc(sl.name)} <b class="num">${A.fmtPct(sl.total / total)}</b></${sl.slot === null ? 'span' : 'button'}>`).join('');
-  const sub = s.count === 0 ? '<span>Nothing recorded this month</span>'
-    : s.income > 0 ? `<span>${money(s.income)} came in</span><span class="${s.balance >= 0 ? 'good' : 'over'}">${s.balance >= 0 ? money(s.balance) + ' left' : money(-s.balance) + ' over'}</span>`
-      : '<span>No income recorded</span>';
-  const bar = `${total > 0 ? `<div class="monthbar grow" role="img" aria-label="Spending by category">${segs}</div>` : ''}${legend ? `<div class="monthbar-legend">${legend}</div>` : ''}`;
-  if (isPremium() && s.count > 0 && s.income > 0) {
-    // Total balance: what came in minus what went out this month, with the two parts underneath
-    const bt = heroMoney(s.balance);
-    const bs = isObsidian() ? heroFit(bt, 40) : bt.length <= 8 ? 40 : bt.length <= 10 ? 34 : bt.length <= 12 ? 30 : 25;
-    return `<div class="hero"><div class="hero-label">Total balance</div>
-      <div class="hero-figure num ${s.balance < 0 ? 'neg' : ''}" style="font-size:${bs}px">${heroText(bt)}</div>
-      <div class="hero-stats"><div><span class="lbl">Income</span><span class="val num in">+${esc(money(s.income))}</span></div><div><span class="lbl">Spent</span><span class="val num out">−${esc(money(s.expense))}</span></div></div>
-      ${bar}</div>`;
+    ? `<span class="mseg" style="flex:${sl.total.toFixed(2)} 1 0;background:${colorOf(sl)}" title="Other categories"></span>`
+    : `<button class="mseg" data-action="show-category" data-category="${esc(sl.name)}" style="flex:${sl.total.toFixed(2)} 1 0;background:${colorOf(sl)}" aria-label="${esc(sl.name)}"></button>`)).join('') : '';
+  const legend = slices.slice(0, 4).map((sl) => `<${sl.slot === null ? 'span' : 'button data-action="show-category" data-category="' + esc(sl.name) + '"'} class="lg"><span class="dot" style="background:${colorOf(sl)}"></span>${esc(sl.name)} <b class="num">${A.fmtPct(sl.total / total)}</b></${sl.slot === null ? 'span' : 'button'}>`).join('');
+  const bar = `${total > 0 ? `<div class="monthbar" role="group" aria-label="Spending by category">${segs}</div>` : ''}${legend ? `<div class="monthbar-legend">${legend}</div>` : ''}`;
+
+  const balanceMode = s.count > 0 && s.income > 0;
+  const value = balanceMode ? s.balance : s.expense;
+  const figure = value < 0 ? `−${moneyHTML(-value)}` : moneyHTML(value);
+  const sub = balanceMode ? `<span>Income minus spending in ${esc(A.keyTitle(ui.month))}</span>`
+    : s.count === 0 ? '<span>Nothing recorded this month</span>' : '<span>No income recorded</span>';
+
+  // remaining budget: the same totals the Budgets card shows (spent of limit), so the two always agree
+  let budgetCard;
+  if (budgets.length) {
+    const spent = budgets.reduce((a, b) => a + b.spent, 0), limit = budgets.reduce((a, b) => a + b.limit, 0);
+    const ratio = limit > 0 ? spent / limit : 0, left = limit - spent;
+    const state = ratio >= 1 ? 'over' : ratio >= 0.8 ? 'near' : 'ok';
+    budgetCard = `<div class="sum budget ${state}"><div class="sum-top"><span class="sum-ic">${icon('gauge')}</span>Remaining budget</div>
+      <div class="sum-val num">${left >= 0 ? moneyHTML(left) : moneyHTML(-left)}${left < 0 ? ' <span class="sum-tag">over</span>' : ''}</div>
+      ${C.bar(ratio, { fill: state === 'over' ? 'warn' : state === 'near' ? 'near' : 'gold', height: 6 })}<div class="sum-sub num">${A.fmtPct(ratio)} of ${money(limit)} used</div></div>`;
+  } else {
+    budgetCard = `<button class="sum budget none" data-action="go" data-tab="categories"><div class="sum-top"><span class="sum-ic">${icon('gauge')}</span>Remaining budget</div>
+      <div class="sum-val muted">No budgets yet</div><div class="sum-sub accent">Set a monthly budget ${icon('chevR', 'ic-sm')}</div></button>`;
   }
-  const fs = isObsidian() ? heroFit(text, 38) : isPremium() ? Math.round(size * 0.82) : size;
-  return `<div class="hero"><div class="hero-label">Total spent</div>
-    <div class="hero-figure num" style="font-size:${fs}px">${heroText(text)}</div><div class="hero-sub">${sub}</div>
-    ${bar}</div>`;
+  return `<section class="hero" aria-label="This month">
+    <div class="hero-card"><div class="hero-label">${balanceMode ? 'Total balance' : 'Total spent'}</div>
+      <div class="hero-figure num ${value < 0 ? 'neg' : ''}" data-roll="${value.toFixed(2)}"><span class="sr">${esc(value < 0 ? '−' + money(-value) : money(value))}</span><span class="roll" aria-hidden="true">${figure}</span></div><div class="hero-sub">${sub}</div>${bar}</div>
+    <div class="sum-cards">
+      <div class="sum in"><div class="sum-top"><span class="sum-ic">${icon('arrowIn')}</span>Income</div><div class="sum-val num" data-roll="${s.income.toFixed(2)}"><span class="sr">${esc(money(s.income))}</span><span class="roll" aria-hidden="true">${moneyHTML(s.income)}</span></div><div class="sum-sub">${s.incomeByCategory.length} ${s.incomeByCategory.length === 1 ? 'source' : 'sources'}</div></div>
+      <div class="sum out"><div class="sum-top"><span class="sum-ic">${icon('arrowOut')}</span>Expenses</div><div class="sum-val num" data-roll="${s.expense.toFixed(2)}"><span class="sr">${esc(money(s.expense))}</span><span class="roll" aria-hidden="true">${moneyHTML(s.expense)}</span></div><div class="sum-sub">${s.expenseByCategory.length} ${s.expenseByCategory.length === 1 ? 'category' : 'categories'}</div></div>
+      ${budgetCard}
+    </div></section>`;
+}
+
+// Spending through the month as a running total, next to last month and the month's budget.
+function monthTrendCard(items, key, budgets) {
+  const now = A.dailyTotals(items, key), before = A.dailyTotals(items, A.prevKey(key));
+  const run = (days) => { let t = 0; return days.map((d) => (t += d.total)); };
+  const today = A.currentKey();
+  const upTo = A.keyEq(key, today) ? new Date().getDate() : now.length;
+  const thisMonth = run(now).slice(0, upTo), lastMonth = run(before);
+  if (!thisMonth.length || (thisMonth[thisMonth.length - 1] === 0 && lastMonth[lastMonth.length - 1] === 0)) return '';
+  const budget = budgets.reduce((a, b) => a + b.limit, 0);
+  const spent = thisMonth[thisMonth.length - 1], prevAtDay = lastMonth[Math.min(upTo, lastMonth.length) - 1] || 0;
+  const diff = spent - prevAtDay;
+  const meta = prevAtDay > 0 ? `<span class="meta num ${diff > 0 ? 'warn' : 'pos'}">${diff > 0 ? '+' : '−'}${money(Math.abs(diff))} vs ${esc(A.keyShort(A.prevKey(key)))}</span>` : '';
+  const chart = C.trendLine([{ points: thisMonth, label: A.MONTHS_SHORT[key.month - 1] }, { points: lastMonth, label: A.MONTHS_SHORT[A.prevKey(key).month - 1] }],
+    { days: now.length, budget, formatY: C.compact, label: `Spent so far in ${A.keyTitle(key)}: ${money(spent)}` });
+  return `<section class="card"><div class="card-head"><h2>Month so far</h2>${meta}</div>${chart}<p class="caption">Running total of what you spent each day, with last month dashed${budget > 0 ? ' and your budgets as the line' : ''}.</p></section>`;
 }
 
 function owedTeaser() {
@@ -314,9 +368,8 @@ function renderDashboard() {
   const quick = A.quickAddItems(items);
   const other = store.transactions.length - items.length;
 
-  const tiles = ins.tiles.length ? `<div class="strip">${ins.tiles.map(tileHTML).join('')}</div>` : '';
   const teaser = s.count ? `<button class="card teaser" data-action="go" data-tab="insights"><span class="ic-wrap">${icon('sparkles')}</span><div class="grow"><p>${esc(ins.sentences[0])}</p><div class="more">Read the full summary</div></div><span class="chev">${icon('chevR')}</span></button>` : '';
-  const quickHTML = quick.length ? `<div><div class="strip-label">Quick add</div><div class="strip">${quick.map((q) => `<button class="chip ${q.type === 'Income' ? 'income' : ''}" data-action="quick-add" data-id="${q.id}">${icon(A.iconFor(q.category))}<span><div class="t">${esc(q.desc || q.category)}</div><div class="a num">${money(q.origAmount ?? q.amount, q.origCurrency ?? q.currency)}</div></span></button>`).join('')}</div></div>` : '';
+  const quickHTML = quick.length ? `<div class="quick"><div class="strip-label">Quick add</div><div class="strip">${quick.map((q) => `<button class="chip ${q.type === 'Income' ? 'income' : ''}" style="${catStyle(q.category)}" data-action="quick-add" data-id="${q.id}">${icon(catIcon(q.category))}<span><div class="t">${esc(q.desc || q.category)}</div><div class="a num">${money(q.origAmount ?? q.amount, q.origCurrency ?? q.currency)}</div></span></button>`).join('')}</div></div>` : '';
   const budgets = ins.budgets.length ? budgetCard(ins.budgets) : '';
 
   let body = '';
@@ -332,15 +385,18 @@ function renderDashboard() {
     body = (s.expenseByCategory.length ? breakdownCard('Where it went', s.expenseByCategory) : '')
       + (s.incomeByCategory.length ? breakdownCard('Money in', s.incomeByCategory, { limit: 4, showAllAction: 'show-income-all' }) : '');
   }
-  const tr = A.trend(items, ui.month);
-  const net = tr.reduce((a, p) => a + p.balance, 0);
-  const trendHTML = items.length ? `<section class="card"><div class="card-head"><h2>Last 6 months</h2><span class="meta num ${net >= 0 ? 'pos' : 'warn'}">Net ${signed(net)}</span></div>${C.columns(tr, { formatY: C.compact })}<div class="legend-inline"><span class="li">Money in</span><span class="le">Spent</span></div></section>` : '';
   const otherNote = showAll()
     ? `<p class="footer-note">All currencies converted into ${esc(cur())} at the latest rates (${esc(store.settings.rates.date)}).${other ? ` ${other} transactions could not be converted.` : ''}</p>`
     : other ? `<p class="footer-note">Showing ${esc(cur())} only. ${other} more transactions are kept in other currencies; switch with the ${esc(cur())} button at the top.</p>` : '';
 
-  return mast('Expenses', { actions: importBtn() + currencyBtn(), nav: monthNav(ui.month, 'dash'), hero: heroHTML(s), swipe: true })
-    + `<div class="screen"><div class="stack ${ui.slide}">${entryHTML()}${alertsCard(ins.alerts)}${teaser}${owedTeaser()}${tiles}${quickHTML}${body}${budgets}${billsCard()}${goalsCard()}${accountsCard()}${trendHTML}${otherNote}</div></div>`;
+  // Two columns on a wide screen (the month on the left, everyday tools on the right); on a phone the two
+  // columns dissolve into one list, and each block's order number puts it back in the familiar sequence.
+  const slot = (n, html) => (html ? `<div class="slot" style="order:${n}">${html}</div>` : '');
+  const main = slot(7, body) + slot(8, s.count ? monthTrendCard(items, ui.month, ins.budgets) : '');
+  const side = slot(1, entryHTML()) + slot(2, alertsCard(ins.alerts)) + slot(3, teaser) + slot(4, owedTeaser()) + slot(6, quickHTML)
+    + slot(9, budgets) + slot(10, billsCard()) + slot(11, goalsCard()) + slot(12, accountsCard());
+  return mast('Expenses', { actions: importBtn() + currencyBtn(), nav: monthNav(ui.month, 'dash'), hero: heroHTML(s, ins.budgets), swipe: true })
+    + `<div class="screen"><div class="stack dash ${ui.slide}"><div class="dash-main">${main}</div><div class="dash-side">${side}</div>${slot(14, otherNote)}</div></div>`;
 }
 
 // ---------- Insights
@@ -355,11 +411,18 @@ function renderInsights() {
       ${C.ring(rate, { text: s.income > 0 ? A.fmtPct(rate) : '–' })}</div>
     <ul class="sentences">${ins.sentences.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></section>`;
 
-  let detail = '';
+  let detail = '', habits = '';
+  if (s.expense > 0) {
+    // Where the money went, as a ring with each category labelled beside it in its own colour
+    const slices = A.slices(s.expenseByCategory).map((sl) => ({ ...sl, color: sl.slot === null ? C.OTHER : catColor(sl.name) }));
+    const rows = slices.map((sl) => `<${sl.slot === null ? 'div' : `button data-action="show-category" data-category="${esc(sl.name)}"`} class="l" style="--cat:${sl.color}"><span class="dot"></span><span class="n">${esc(sl.name)}</span><span class="p num">${A.fmtPct(sl.total / s.expense)}</span><span class="v num">${money(sl.total)}</span></${sl.slot === null ? 'div' : 'button'}>`).join('');
+    detail += `<section class="card"><div class="card-head"><h2>Where it went</h2><span class="meta">${s.expenseByCategory.length} ${s.expenseByCategory.length === 1 ? 'category' : 'categories'}</span></div>
+      <div class="donut-row">${C.donut(slices, { size: 148, thickness: 18, centerTop: 'Spent', centerMain: C.compact(s.expense) })}<div class="legend">${rows}</div></div></section>`;
+  }
   if (s.count > 0) {
     const busiest = ins.weekdays.reduce((a, b) => (b.average > a.average ? b : a), ins.weekdays[0]);
-    detail += `<section class="card"><div class="card-head"><h2>Spending calendar</h2><span class="meta num">Avg ${money(ins.perDay)}/day</span></div>${C.heatmap(ins.daily, key)}<p class="caption">Darker means more spent. Tap a day to see its transactions.</p></section>`;
-    detail += `<section class="card"><div class="card-head"><h2>By weekday</h2><span class="meta">${busiest.average > 0 ? esc(A.WEEKDAYS[busiest.weekday]) + 's cost most' : ''}</span></div>${C.weekdayBars(ins.weekdays, { formatY: C.compact })}<p class="caption">Average spent on each weekday this month.</p></section>`;
+    habits += `<section class="card"><div class="card-head"><h2>Spending calendar</h2><span class="meta num">Avg ${money(ins.perDay)}/day</span></div>${C.heatmap(ins.daily, key)}<p class="caption">Darker means more spent. Tap a day to see its transactions.</p></section>`;
+    habits += `<section class="card"><div class="card-head"><h2>By weekday</h2><span class="meta">${busiest.average > 0 ? esc(A.WEEKDAYS[busiest.weekday]) + 's cost most' : ''}</span></div>${C.weekdayBars(ins.weekdays, { formatY: C.compact })}<p class="caption">Average spent on each weekday this month.</p></section>`;
     if (ins.movers.length) {
       detail += `<section class="card"><div class="card-head"><h2>Biggest changes</h2><span class="meta">vs ${esc(A.keyShort(A.prevKey(key)))}</span></div>` + ins.movers.map((m) => `<button class="mover" data-action="show-category" data-category="${esc(m.name)}"><span class="ic-wrap ${m.change > 0 ? 'up' : 'down'}">${icon(m.change > 0 ? 'up' : 'down')}</span><div class="txt"><div class="n">${esc(m.name)}</div><div class="s num">${money(m.before)} → ${money(m.now)}</div></div><span class="chg num ${m.change > 0 ? 'warn' : 'pos'}">${signed(m.change)}</span>${icon('chevR')}</button>`).join('') + '</section>';
     }
@@ -369,20 +432,35 @@ function renderInsights() {
 
   const subs = A.subscriptions(items, store.rules);
   const subsCard = subs.length ? `<section class="card"><div class="card-head"><h2>Repeating payments</h2><span class="meta num">${money(subs.reduce((a, x) => a + x.monthly, 0))}/month</span></div>
-    ${subs.slice(0, 8).map((x) => `<div class="line-item"><span class="ic-wrap expense">${icon(A.iconFor(x.category))}</span><div class="txt"><div class="t">${esc(x.desc)}</div><div class="s">${money(x.amount, x.currency)} · ${x.frequency.toLowerCase()} · seen ${x.count}× · last ${esc(A.fmtDay(x.lastDate))}</div></div>
+    ${subs.slice(0, 8).map((x) => `<div class="line-item">${catBadge(x.category)}<div class="txt"><div class="t">${esc(x.desc)}</div><div class="s">${money(x.amount, x.currency)} · ${x.frequency.toLowerCase()} · seen ${x.count}× · last ${esc(A.fmtDay(x.lastDate))}</div></div>
       ${x.hasRule ? `<span class="pill-btn muted">${icon('check')}</span>` : x.frequency === 'Yearly' ? '' : `<button class="pill-btn gold" data-action="make-rule" data-desc="${esc(x.desc)}" data-category="${esc(x.category)}" data-amount="${x.amount}" data-currency="${x.currency}" data-frequency="${x.frequency}" data-last="${x.lastDate}">Automate</button>`}</div>`).join('')}
     <p class="caption">Found by looking for the same amount coming back at a steady rhythm. Automate adds it as a recurring rule so it is recorded for you.</p></section>` : '';
 
   const years = A.yearsWithData(items);
   const yearCard = years.length ? `<section class="card"><div class="card-head"><h2>Year in review</h2></div><div class="year-row">${years.slice(0, 4).map((y) => `<button class="btn secondary" data-action="open-year" data-year="${y}">${y}</button>`).join('')}</div></section>` : '';
 
-  const reportCard = `<section class="card"><div class="card-head"><h2>Monthly report</h2><button class="link-btn" style="width:auto" data-action="go" data-tab="settings">Settings</button></div>
+  const reportCard = `<section class="card"><div class="card-head"><h2>Monthly report</h2><button class="link-btn" style="width:auto" data-action="go" data-tab="automation">Reminders</button></div>
     <div class="row" style="padding:0;border:0"><span class="ic-wrap income">${icon('doc')}</span><div class="txt"><div class="t">${esc(A.keyTitle(key))} report</div><div class="s">${s.count ? 'Totals, summary, categories, budgets, trend, largest expenses' : 'No data for this month'}</div></div></div>
     <button class="btn secondary block mt" data-action="open-report" data-key="${A.keyStr(key)}" ${s.count ? '' : 'disabled'}>${icon('doc')} View report (PDF / print)</button>
     <p class="caption">${reportScheduleText()}</p></section>`;
 
-  return mast('Insights', { actions: currencyBtn(), nav: monthNav(key, 'ins') })
-    + `<div class="screen"><div class="stack ${ui.slide}">${summaryCard}${detail}${trendCard}${subsCard}${yearCard}${reportCard}</div></div>`;
+  // the month in figures and the last six months (these used to sit on Home)
+  const tiles = ins.tiles.length ? `<section class="card"><div class="card-head"><h2>The month in figures</h2></div><div class="tiles">${ins.tiles.map(tileHTML).join('')}</div></section>` : '';
+  const tr = A.trend(items, key);
+  const net = tr.reduce((a, p) => a + p.balance, 0);
+  const sixMonths = items.length ? `<section class="card"><div class="card-head"><h2>Last 6 months</h2><span class="meta num ${net >= 0 ? 'pos' : 'warn'}">Net ${signed(net)}</span></div>${C.columns(tr, { formatY: C.compact })}<div class="legend-inline"><span class="li">Money in</span><span class="le">Spent</span></div></section>` : '';
+  const empty = s.count ? '' : `<section class="card"><div class="empty">${icon('pie')}<h3>Nothing to look at in ${esc(A.keyTitle(key))}</h3><p>Pick another month with the arrows, or add a few transactions and come back.</p><button class="btn primary" data-action="add">Add transaction</button></div></section>`;
+
+  // Three pages side by side: swipe between them, or tap their names (N4, nav.js bindSwipeTabs)
+  const pages = [
+    ['Overview', summaryCard + tiles + trendCard],
+    ['Spending', (detail + habits) || empty],
+    ['Trends', sixMonths + subsCard + yearCard + reportCard],
+  ];
+  const tabs = pages.map(([name], i) => `<button type="button" role="tab" id="stab-${i}" aria-controls="spage-${i}" aria-selected="${i === ui.insightsPage}" tabindex="${i === ui.insightsPage ? 0 : -1}">${name}</button>`).join('');
+  const panels = pages.map(([, html], i) => `<section class="page" role="tabpanel" tabindex="0" id="spage-${i}" aria-labelledby="stab-${i}" data-keep-scroll="p${i}"><div class="screen"><div class="stack ins ${ui.slide}">${html}</div></div></section>`).join('');
+  return mast('Insights', { actions: currencyBtn(), large: false })
+    + `<div class="ins-head">${monthNav(key, 'ins')}<div class="stabs" role="tablist" aria-label="Insights pages"><span class="stabs-ind" aria-hidden="true"></span>${tabs}</div></div><div class="pager">${panels}</div>`;
 }
 
 function reportScheduleText() {
@@ -426,13 +504,17 @@ function renderTransactions() {
   const days = [...groups.keys()].sort().reverse();
   const totals = visible.reduce((a, t) => { if (t.type === 'Income') a.i += t.amount; else a.e += t.amount; return a; }, { i: 0, e: 0 });
   const names = [...new Set(items.map((t) => t.category))].sort();
-  const catOpts = `<option value="">All categories</option>` + names.map((n) => `<option value="${esc(n)}" ${n === f.category ? 'selected' : ''}>${esc(n)}</option>`).join('');
+  ui.txCategories = names; // the filter menu lists the categories that appear in this currency
 
-  const seg = `<div class="seg">${['All', 'Income', 'Expense'].map((v) => `<button class="${f.type === v ? 'on' : ''}" data-action="tx-type" data-value="${v}">${v === 'Income' ? 'Money in' : v === 'Expense' ? 'Money out' : 'All'}</button>`).join('')}</div>`;
-  const tools = `<div class="toolbar-row"><label class="search">${icon('search')}<input type="search" placeholder="Search name, #tag, category or amount" value="${esc(f.search)}" data-action="tx-search" autocomplete="off"></label>
-    <div class="select-wrap pill-btn icon-only" style="height:42px;width:42px;border-radius:14px;color:${f.category ? 'var(--accent)' : 'var(--ink-2)'}">${icon('filter')}<select data-action="tx-category" aria-label="Filter by category">${catOpts}</select></div></div>`;
-  const filters = (f.category ? ` · <button data-action="tx-clear-category" class="gold">Clear: ${esc(f.category)}</button>` : '') + (f.day ? ` · <button data-action="tx-clear-day" class="gold">Clear: ${esc(A.fmtDay(f.day))}</button>` : '');
-  const summary = `<p class="footer-note">${visible.length} ${visible.length === 1 ? 'transaction' : 'transactions'} · In ${money(totals.i)} · Out ${money(totals.e)}${filters}</p>`;
+  // the highlight slides to the chosen option instead of jumping (see slideSegs)
+  const segI = ['All', 'Income', 'Expense'].indexOf(f.type);
+  const seg = `<div class="seg" data-seg="txtype" data-i="${segI}" style="--i:${segI};--n:3"><span class="seg-ind" aria-hidden="true"></span>${['All', 'Income', 'Expense'].map((v) => `<button class="${f.type === v ? 'on' : ''}" aria-pressed="${f.type === v}" data-action="tx-type" data-value="${v}">${v === 'Income' ? 'Money in' : v === 'Expense' ? 'Money out' : 'All'}</button>`).join('')}</div>`;
+  const tools = `<div class="toolbar-row"><label class="search">${icon('search')}<input type="search" placeholder="Search name, category, #tag…" aria-label="Search by name, category, #tag or amount" value="${esc(f.search)}" data-action="tx-search" autocomplete="off"></label>
+    <button class="filter-btn ${f.category ? 'on' : ''}" data-action="tx-filter-menu" aria-haspopup="menu" aria-expanded="false" aria-label="Filter by category${f.category ? ': ' + esc(f.category) : ''}">${icon('filter')}</button></div>`;
+  // active filters as chips in the category's own colour; tapping one clears it
+  const filters = (f.category ? `<button class="fchip" style="${catStyle(f.category)}" data-action="tx-clear-category" aria-label="Clear the ${esc(f.category)} filter">${icon(catIcon(f.category))}<span>${esc(f.category)}</span>${icon('x', 'ic-sm')}</button>` : '')
+    + (f.day ? `<button class="fchip day" data-action="tx-clear-day" aria-label="Clear the date filter">${icon('calendar')}<span>${esc(A.fmtDay(f.day))}</span>${icon('x', 'ic-sm')}</button>` : '');
+  const summary = `<p class="footer-note">${visible.length} ${visible.length === 1 ? 'transaction' : 'transactions'} · In ${money(totals.i)} · Out ${money(totals.e)}</p>`;
 
   let list = '';
   if (!days.length) {
@@ -444,7 +526,7 @@ function renderTransactions() {
       return `<div class="day"><div class="section-title"><span>${esc(A.fmtDayFull(d))}</span><span class="num">${signed(net)}</span></div><div class="rows">${rows.map((t) => (t.transfer ? transferRow(t) : txRow(t))).join('')}</div></div>`;
     }).join('');
   }
-  return mast('Activity', { actions: importBtn() + currencyBtn() }) + `<div class="screen">${seg}${tools}${summary}<div class="list">${list}</div></div>`;
+  return mast('Activity', { actions: importBtn() + currencyBtn() }) + `<div class="screen">${seg}${tools}${filters ? `<div class="fchips">${filters}</div>` : ''}${summary}<div class="list">${list}</div></div>`;
 }
 
 function txRow(t) {
@@ -454,13 +536,13 @@ function txRow(t) {
   if (t.group) bits.push('split');
   if (t.origCurrency) bits.push(money(t.origAmount, t.origCurrency));
   const tags = (t.tags || []).map((x) => `<span class="tagchip">#${esc(x)}</span>`).join('');
-  return `<button class="row" data-action="edit" data-id="${t.id}"><span class="ic-wrap ${income ? 'income' : 'expense'}">${icon(A.iconFor(t.category))}</span>
-    <div class="txt"><div class="t">${esc(t.desc || t.category)}${t.receipt ? ` <span class="muted">${icon('camera', 'ic-sm')}</span>` : ''}</div><div class="s">${esc(bits.join(' · '))}${tags ? ' ' + tags : ''}</div></div>
-    <span class="amt num ${income ? 'income' : ''}">${income ? '+' : '−'}${money(t.amount, t.currency)}</span></button>`;
+  return `<button class="row tx" data-action="edit" data-id="${t.id}">${catBadge(t.category)}
+    <div class="txt"><div class="t">${esc(t.desc || t.category)}${t.receipt ? ` <span class="muted" title="Has a receipt photo">${icon('camera', 'ic-sm')}</span>` : ''}</div><div class="s">${esc(bits.join(' · '))}${tags ? ' ' + tags : ''}</div></div>
+    <span class="amt num ${income ? 'income' : 'expense'}">${income ? '+' : '−'}${money(t.amount, t.currency)}</span></button>`;
 }
 function transferRow(t) {
   const name = (id) => (store.accounts.find((a) => a.id === id) || { name: '?' }).name;
-  return `<button class="row" data-action="view-transfer" data-id="${t.id}"><span class="ic-wrap neutral">${icon('swap')}</span>
+  return `<button class="row tx" data-action="view-transfer" data-id="${t.id}"><span class="ic-wrap neutral">${icon('swap')}</span>
     <div class="txt"><div class="t">${esc(name(t.from))} → ${esc(name(t.to))}</div><div class="s">Transfer${t.note ? ' · ' + esc(t.note) : ''}</div></div>
     <span class="amt num muted">${money(t.amount, t.currency)}</span></button>`;
 }
@@ -472,14 +554,14 @@ function renderCategories() {
   const section = (type) => {
     const rows = store.categories.filter((c) => c.type === type).map((c) => {
       const n = counts.get(type + '|' + c.name) || 0;
-      return `<button class="row" data-action="edit-category" data-id="${c.id}"><span class="ic-wrap ${type === 'Income' ? 'income' : 'expense'}">${icon(A.iconFor(c.name))}</span>
+      return `<button class="row" data-action="edit-category" data-id="${c.id}">${catBadge(c.name)}
         <div class="txt"><div class="t">${esc(c.name)}</div>${c.budget > 0 ? `<div class="s">Budget ${money(c.budget, c.budgetCurrency)} / month</div>` : ''}</div>
         ${n ? `<span class="count">${n}</span>` : ''}${icon('chevR', 'chev')}</button>`;
     }).join('');
     return `<div><div class="section-title"><span>${type === 'Income' ? 'Money in' : 'Money out'}</span></div><div class="rows">${rows || '<div class="row muted">No categories</div>'}</div></div>`;
   };
-  return mast('Categories', { left: `<button class="pill-btn icon-only" data-action="go" data-tab="settings" aria-label="Back to More">${icon('chevL')}</button>`, actions: `<button class="pill-btn icon-only" data-action="add-category" aria-label="Add category">${icon('plus')}</button>` })
-    + `<div class="screen"><div class="list">${section('Expense')}${section('Income')}</div><p class="footer-note">The number is how many transactions use the category. Tap one to rename it, set a monthly budget, or delete it.</p></div>`;
+  return { title: 'Categories and budgets', actions: `<button class="pill-btn icon-only" data-action="add-category" aria-label="Add category">${icon('plus')}</button>`,
+    body: `<div class="screen"><div class="list">${section('Expense')}${section('Income')}</div><p class="footer-note">The number is how many transactions use the category. Tap one to rename it, set a monthly budget, or delete it.</p></div>` };
 }
 
 // ---------- Who owes me
@@ -491,10 +573,11 @@ function renderOwed() {
   const ignore = store.settings.owedIgnore || [];
   const sugg = suggestRepayments(store.owed, store.transactions).filter((x) => !ignore.includes(x.tx.id)).slice(0, 3);
   const entries = Object.entries(totals);
-  const figure = entries.length ? entries.map(([c, v]) => heroMoney2(v, c)).join(' + ') : heroMoney2(0, store.settings.currency);
-  const size = figure.length <= 8 ? 46 : figure.length <= 10 ? 40 : figure.length <= 12 ? 35 : 28;
-  const hero = `<div class="hero"><div class="hero-label">Still owed to you</div><div class="hero-figure num" style="font-size:${size}px">${esc(figure)}</div>
-    <div class="hero-sub"><span>${groups.length ? `${groups.length} ${groups.length === 1 ? 'person' : 'people'}` : 'Nobody owes you anything'}</span></div></div>`;
+  // the same money format as everywhere else (decimals set smaller); several currencies are joined with +
+  const parts = entries.length ? entries : [[store.settings.currency, 0]];
+  const figure = parts.map(([c, v]) => money(v, c)).join(' + ');
+  const hero = `<section class="hero"><div class="hero-card"><div class="hero-label">Still owed to you</div><div class="hero-figure num ${figure.length > 12 ? 'long' : ''}">${parts.map(([c, v]) => moneyHTML(v, c)).join(' + ')}</div>
+    <div class="hero-sub"><span>${groups.length ? `${groups.length} ${groups.length === 1 ? 'person' : 'people'}` : 'Nobody owes you anything'}</span></div></div></section>`;
 
   const suggHTML = sugg.map((x) => `<div class="card owe-sugg"><span class="ic-wrap">${icon('sparkles')}</span><div class="grow"><p>${esc(x.name)} sent you ${money(x.tx.amount, x.tx.currency)} on ${esc(dayText(x.tx.date))}. Is this paying you back?</p>
       <div class="owe-sugg-actions"><button class="btn primary sm" data-action="owed-accept" data-tx="${x.tx.id}" data-key="${esc(x.key)}">Yes, mark as paid</button><button class="btn secondary sm" data-action="owed-ignore" data-tx="${x.tx.id}">No</button></div></div></div>`).join('');
@@ -515,14 +598,10 @@ function renderOwed() {
   const empty = !groups.length ? `<section class="card"><div class="empty">${icon('people')}<h3>Nobody owes you anything</h3>
     <p>On Home, type “lent Ravi 500” or “split dinner 1200 with Ravi and Meena”. Or add one here.</p><button class="btn primary" data-action="add-owed">Add what someone owes</button></div></section>` : '';
 
-  return mast('Who owes me', { left: `<button class="pill-btn icon-only" data-action="go" data-tab="settings" aria-label="Back to More">${icon('chevL')}</button>`, actions: `<button class="pill-btn icon-only" data-action="add-owed" aria-label="Add">${icon('plus')}</button>`, hero })
-    + `<div class="screen"><div class="stack">${suggHTML}${people}${empty}${settledHTML}</div>${groups.length ? `<p class="footer-note">Tap a line to change it. “Paid back” also adds the money to Money in, so what you spent and what came back cancel out.</p>` : ''}</div>`;
+  return { title: 'Who owes me', actions: `<button class="pill-btn icon-only" data-action="add-owed" aria-label="Add what someone owes">${icon('plus')}</button>`,
+    body: `<div class="screen">${hero}<div class="stack">${suggHTML}${people}${empty}${settledHTML}</div>${groups.length ? `<p class="footer-note">Tap a line to change it. “Paid back” also adds the money to Money in, so what you spent and what came back cancel out.</p>` : ''}</div>` };
 }
 
-function heroMoney2(v, code) {
-  const big = Math.abs(v) >= 1000;
-  try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: code, maximumFractionDigits: big ? 0 : 2, minimumFractionDigits: big ? 0 : 2 }).format(v); } catch { return money(v, code); }
-}
 
 const knownPeople = () => groupPeople(store.owed).map((g) => g.name).concat([...new Set(store.owed.filter((d) => leftOf(d) <= 0.004).map((d) => d.person))].filter((n) => !groupPeople(store.owed).some((g) => g.key === personKey(n)))).slice(0, 8);
 
@@ -621,85 +700,118 @@ async function remind(key) {
 }
 
 // ---------- More (settings)
-function renderSettings() {
+// ---------- More: a short hub; each group opens as its own screen (pushed on top, swipe right or Back to return)
+function settingsPieces() {
   const st = store.settings;
-  const counts = CURRENCIES.map((c) => ({ c, n: store.transactions.filter((t) => t.currency === c.code).length })).filter((x) => x.n > 0);
-  const activeRules = store.rules.filter((r) => r.active).length;
   const curOpts = CURRENCIES.map((c) => `<option value="${c.code}" ${c.code === st.currency ? 'selected' : ''}>${c.code}</option>`).join('');
   const homeOpts = `<option value="" ${!st.homeCurrency ? 'selected' : ''}>Off</option>` + CURRENCIES.map((c) => `<option value="${c.code}" ${c.code === st.homeCurrency ? 'selected' : ''}>${c.code}</option>`).join('');
-  const dayOpts = Array.from({ length: 28 }, (_, i) => i + 1).map((d) => `<option value="${d}" ${d === st.reportDay ? 'selected' : ''}>${ordinal(d)}</option>`).join('');
-  const lastExport = st.lastExport ? new Date(st.lastExport).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : 'never';
   const ratesNote = !st.homeCurrency ? 'Pick a home currency to see all your money in one currency. Rates download automatically when you are online.'
     : hasRates() ? `Rates from ${st.rates.date}. Choose "All currencies" from the currency button at the top of Home.` : 'Rates have not downloaded yet — open the app while online.';
+  return { st, curOpts, homeOpts, ratesNote };
+}
+const hubRow = (tab, ic, label, value = '') => `<button class="row setting" data-action="go" data-tab="${tab}"><span class="row-ic">${icon(ic)}</span><span class="grow">${label}</span>${value ? `<span class="value num">${value}</span>` : ''}${icon('chevR', 'chev')}</button>`;
 
-  const rules = store.rules.length ? store.rules.map((r) => `<div class="row"><span class="ic-wrap ${r.type === 'Income' ? 'income' : 'expense'}">${icon(A.iconFor(r.category))}</span>
-      <div class="txt"><div class="t">${esc(r.desc || r.category)}</div><div class="s">${esc(r.category)} · ${money(r.amount, r.currency)} · ${r.frequency} · ${r.active ? 'next ' + esc(A.fmtDay(nextDue(r))) : 'paused'}</div></div>
-      <button class="pill-btn" data-action="toggle-rule" data-id="${r.id}" style="color:${r.active ? 'var(--ink-2)' : 'var(--accent)'}">${r.active ? 'Pause' : 'Resume'}</button>
-      <button class="pill-btn icon-only" data-action="delete-rule" data-id="${r.id}" aria-label="Delete rule" style="color:var(--bad)">${icon('trash')}</button></div>`).join('')
-    : `<div class="row muted">No recurring transactions. Choose Repeat when adding rent, salary or a subscription.</div>`;
+function renderSettings() {
+  const { curOpts, homeOpts, ratesNote } = settingsPieces();
+  const owedTotal = esc(Object.entries(totalsByCurrency(store.owed)).map(([c, v]) => money(v, c)).join(' + '));
+  const activeRules = store.rules.filter((r) => r.active).length;
+  return mast('More', { actions: currencyBtn() }) + `<div class="screen"><div class="list more">
+    <div><div class="section-title"><span>Your money</span></div><div class="rows">
+      ${hubRow('owed', 'people', 'Who owes me', owedTotal)}
+      ${hubRow('categories', 'grid', 'Categories and budgets')}
+      ${hubRow('accounts', 'card', 'Accounts', store.accounts.length ? String(store.accounts.length) : '')}
+      ${hubRow('goals', 'flag', 'Savings goals', store.goals.length ? String(store.goals.length) : '')}
+      ${hubRow('rules', 'refresh', 'Recurring transactions', activeRules ? `${activeRules} active` : '')}</div></div>
 
-  const accounts = store.accounts.map((a) => `<button class="row setting" data-action="edit-account" data-id="${a.id}">${icon('card')}<span class="grow">${esc(a.name)}</span><span class="value num">${money(store.accountBalance(a.id), a.currency)}</span></button>`).join('');
-  const goals = A.goalProgress(store.goals, store.transactions).map((g) => `<button class="row setting" data-action="edit-goal" data-id="${g.id}">${icon('flag')}<span class="grow">${esc(g.name)}</span><span class="value num">${A.fmtPct(g.progress)}</span></button>`).join('');
-  const imports = store.imports.slice(0, 6).map((im) => `<div class="row"><span class="ic-wrap neutral">${icon('doc')}</span>
-      <div class="txt"><div class="t">${esc(im.name || 'Import')}</div><div class="s">${im.count} ${im.count === 1 ? 'transaction' : 'transactions'}${im.from ? ' · ' + esc(A.fmtDay(im.from)) + ' – ' + esc(A.fmtDay(im.to)) + ' ' + esc(im.to.slice(0, 4)) : ''} · added ${esc(new Date(im.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }))}</div></div>
-      <button class="pill-btn" data-action="undo-import" data-id="${im.id}" style="color:var(--bad)">Undo</button></div>`).join('');
-  const taught = Object.keys(store.merchants).length;
-  const theme = st.theme || 'auto';
-  const look = lookOf();
+    <div><div class="section-title"><span>Statements and data</span></div><div class="rows">
+      <button class="row setting" data-action="import-open"><span class="row-ic">${icon('import')}</span><span class="grow">Add a bank statement</span>${icon('chevR', 'chev')}</button>
+      ${hubRow('statements', 'doc', 'Statement history', store.imports.length ? String(store.imports.length) : '')}
+      ${hubRow('data', 'shield', 'Backup and export')}</div>
+      <p class="footer-note">Excel, CSV and PDF statements work; rows already in your list are left out.</p></div>
 
-  return mast('More', { actions: currencyBtn() }) + `<div class="screen"><div class="list">
-    <div><div class="section-title"><span>Bank statements</span></div><div class="rows">
-      <button class="row setting" data-action="import-open">${icon('import')}<span class="grow">Add a bank statement</span><span class="value">${icon('chevR')}</span></button>
-      ${imports}</div>
-      <p class="footer-note">${store.imports.length ? 'Undo removes everything that came from that import and nothing else. ' : ''}${taught ? `I have learned ${taught} ${taught === 1 ? 'name' : 'names'} from you. ` : ''}Excel, CSV and PDF statements work; rows already in your list are left out.</p></div>
-
-    <div><div class="section-title"><span>Organise</span></div><div class="rows">
-      <button class="row setting" data-action="go" data-tab="owed">${icon('people')}<span class="grow">Who owes me</span><span class="value num">${esc(Object.entries(totalsByCurrency(store.owed)).map(([c, v]) => money(v, c)).join(' + '))}</span>${icon('chevR', 'chev')}</button>
-      <button class="row setting" data-action="go" data-tab="categories">${icon('grid')}<span class="grow">Categories and budgets</span><span class="value">${icon('chevR')}</span></button>
-      <label class="row setting">${icon('swap')}<span class="grow">Currency</span><select data-action="set-currency-default">${curOpts}</select></label>
-      <label class="row setting">${icon('globe')}<span class="grow">Home currency</span><select data-action="set-home">${homeOpts}</select></label></div>
+    <div><div class="section-title"><span>Settings</span></div><div class="rows">
+      <label class="row setting"><span class="row-ic">${icon('swap')}</span><span class="grow">Currency</span><select data-action="set-currency-default">${curOpts}</select></label>
+      <label class="row setting"><span class="row-ic">${icon('globe')}</span><span class="grow">Home currency</span><select data-action="set-home">${homeOpts}</select></label>
+      ${hubRow('automation', 'calendar', 'Reminders and budgets')}
+      ${hubRow('appearance', 'palette', 'Appearance and security')}
+      ${hubRow('about', 'sparkles', 'About and privacy')}</div>
       <p class="footer-note">${ratesNote}</p></div>
-
-    <div><div class="section-title"><span>Accounts</span></div><div class="rows">${accounts}
-      <button class="row setting" data-action="add-account">${icon('plus')}<span class="grow">Add account</span><span class="value">${icon('chevR')}</span></button></div>
-      <p class="footer-note">Optional: Cash, Bank, Credit card… Pick an account when adding a transaction and the app keeps each balance. Transfers between accounts are on Home.</p></div>
-
-    <div><div class="section-title"><span>Savings goals</span></div><div class="rows">${goals}
-      <button class="row setting" data-action="add-goal">${icon('plus')}<span class="grow">Add goal</span><span class="value">${icon('chevR')}</span></button></div>
-      <p class="footer-note">Progress is what you keep (income minus expenses) from the goal's start date, plus anything you marked as already saved. Open a goal to see its plan.</p></div>
-
-    <div><div class="section-title"><span>Automation</span></div><div class="rows">
-      <label class="row setting">${icon('doc')}<span class="grow">Monthly report reminder</span><input type="checkbox" data-action="toggle-reports" ${st.reportsEnabled ? 'checked' : ''}></label>
-      ${st.reportsEnabled ? `<label class="row setting">${icon('calendar')}<span class="grow">Remind me on the</span><select data-action="set-report-day">${dayOpts}</select></label>` : ''}
-      <label class="row setting">${icon('refresh')}<span class="grow">Carry unspent budget to next month</span><input type="checkbox" data-action="toggle-rollover" ${st.budgetRollover ? 'checked' : ''}></label>
-    </div><p class="footer-note">${reportScheduleText()}</p></div>
-
-    <div><div class="section-title"><span>Recurring transactions</span><span>${activeRules} active</span></div><div class="rows">${rules}</div>
-      <p class="footer-note">Due entries are added when you open the app. Insights also spots repeating payments you have not automated yet.</p></div>
-
-    <div><div class="section-title"><span>Appearance and security</span></div><div class="rows">
-      <label class="row setting">${icon('palette')}<span class="grow">Colours</span><select data-action="set-look"><option value="indigo" ${look === 'indigo' ? 'selected' : ''}>Indigo (new)</option><option value="cobalt" ${look === 'cobalt' ? 'selected' : ''}>Alabaster & Cobalt</option><option value="obsidian" ${look === 'obsidian' ? 'selected' : ''}>Obsidian & Emerald</option><option value="gold" ${look === 'gold' ? 'selected' : ''}>Black and gold (classic)</option></select></label>
-      ${look !== 'indigo' ? '' : `<label class="row setting">${icon('sparkles')}<span class="grow">Appearance</span><select data-action="set-theme"><option value="auto" ${theme === 'auto' ? 'selected' : ''}>Match my phone</option><option value="light" ${theme === 'light' ? 'selected' : ''}>Light</option><option value="dark" ${theme === 'dark' ? 'selected' : ''}>Dark</option></select></label>`}
-      <label class="row setting">${icon('lock')}<span class="grow">Require a PIN to open</span><input type="checkbox" data-action="toggle-pin" ${st.pinHash ? 'checked' : ''}></label>
-      ${vaultAvailable() ? `<label class="row setting">${icon('shield')}<span class="grow">Lock saved data with a passphrase</span><input type="checkbox" data-action="toggle-encrypt" ${store.encrypted ? 'checked' : ''}></label>` : ''}</div>
-      <p class="footer-note">The PIN is a screen lock: a 4–6 digit code asked when the app opens, and it cannot be recovered if forgotten. The passphrase goes further: it scrambles the data stored on this phone, receipt photos included, and you type it each time you open the app. If you forget it, nobody can get your data back, so keep a backup.</p></div>
-
-    <div><div class="section-title"><span>Your data</span></div><div class="rows">
-      <button class="row setting" data-action="export-xlsx">${icon('share')}<span class="grow">Export to Excel</span><span class="value">${icon('chevR')}</span></button>
-      <button class="row setting" data-action="export-csv">${icon('share')}<span class="grow">Export to CSV</span><span class="value">${icon('chevR')}</span></button>
-      <button class="row setting" data-action="export-backup">${icon('doc')}<span class="grow">Save full backup</span><span class="value">${icon('chevR')}</span></button>
-      <button class="row setting" data-action="import-backup">${icon('refresh')}<span class="grow">Restore from backup</span><span class="value">${icon('chevR')}</span></button>
-      <button class="row setting danger" data-action="erase">${icon('trash')}<span class="grow">Erase all transactions</span></button></div>
-      <p class="footer-note">Last export: ${lastExport}. Your data lives only in this browser on this phone — clearing ${onIOS ? "Safari's" : "your browser's"} website data deletes it, so save a backup to ${onIOS ? 'Files or iCloud Drive' : 'your Downloads folder or a cloud drive'} regularly.</p>
-      <input type="file" id="file-json" accept=".json,application/json" class="hidden"></div>
-
-    <div><div class="section-title"><span>About</span></div><div class="rows">
-      ${counts.map((x) => `<div class="row setting"><span class="grow">${x.c.code} transactions</span><span class="value num">${x.n}</span></div>`).join('')}
-      <div class="row setting"><span class="grow">All transactions</span><span class="value num">${store.transactions.length}</span></div>
-      <div class="row setting"><span class="grow">Version</span><span class="value">3.6.1 (web)</span></div></div>
-      <p class="footer-note">Everything is stored on this device only. Statements are read on this phone and never uploaded. The only request the app makes is for exchange rates, and only when a home currency is set.</p></div>
   </div></div>`;
 }
+
+// The pages the hub opens. Each returns its title, its bar buttons and its body.
+const SECTIONS = {
+  accounts() {
+    const rows = store.accounts.map((a) => `<button class="row setting" data-action="edit-account" data-id="${a.id}"><span class="row-ic">${icon('card')}</span><span class="grow">${esc(a.name)}</span><span class="value num">${money(store.accountBalance(a.id), a.currency)}</span></button>`).join('');
+    return { title: 'Accounts', actions: `<button class="pill-btn icon-only" data-action="add-account" aria-label="Add account">${icon('plus')}</button>`,
+      body: `<div class="screen"><div class="rows">${rows}<button class="row setting" data-action="add-account"><span class="row-ic">${icon('plus')}</span><span class="grow">Add account</span>${icon('chevR', 'chev')}</button></div>
+        ${store.accounts.length >= 2 ? `<button class="btn secondary block" data-action="add-transfer">${icon('swap')} Move money between accounts</button>` : ''}
+        <p class="footer-note">Optional: Cash, Bank, Credit card… Pick an account when adding a transaction and the app keeps each balance.</p></div>` };
+  },
+  goals() {
+    const rows = A.goalProgress(store.goals, store.transactions).map((g) => `<button class="row setting" data-action="edit-goal" data-id="${g.id}"><span class="row-ic">${icon('flag')}</span><span class="grow">${esc(g.name)}</span><span class="value num">${A.fmtPct(g.progress)}</span></button>`).join('');
+    return { title: 'Savings goals', actions: `<button class="pill-btn icon-only" data-action="add-goal" aria-label="Add goal">${icon('plus')}</button>`,
+      body: `<div class="screen"><div class="rows">${rows}<button class="row setting" data-action="add-goal"><span class="row-ic">${icon('plus')}</span><span class="grow">Add goal</span>${icon('chevR', 'chev')}</button></div>
+        <p class="footer-note">Progress is what you keep (income minus expenses) from the goal's start date, plus anything you marked as already saved. Open a goal to see its plan.</p></div>` };
+  },
+  rules() {
+  const rules = store.rules.length ? store.rules.map((r) => `<div class="row">${catBadge(r.category)}
+        <div class="txt"><div class="t">${esc(r.desc || r.category)}</div><div class="s">${esc(r.category)} · ${money(r.amount, r.currency)} · ${r.frequency} · ${r.active ? 'next ' + esc(A.fmtDay(nextDue(r))) : 'paused'}</div></div>
+        <button class="pill-btn" data-action="toggle-rule" data-id="${r.id}" style="color:${r.active ? 'var(--ink-2)' : 'var(--accent)'}">${r.active ? 'Pause' : 'Resume'}</button>
+        <button class="pill-btn icon-only" data-action="delete-rule" data-id="${r.id}" aria-label="Delete rule" style="color:var(--bad)">${icon('trash')}</button></div>`).join('')
+      : `<div class="row muted">No recurring transactions. Choose Repeat when adding rent, salary or a subscription.</div>`;
+  
+    const activeRules = store.rules.filter((r) => r.active).length;
+    return { title: 'Recurring transactions', body: `<div class="screen"><div class="section-title"><span>${activeRules} active</span></div><div class="rows">${rules}</div>
+      <p class="footer-note">Due entries are added when you open the app. Insights also spots repeating payments you have not automated yet.</p></div>` };
+  },
+  statements() {
+  const imports = store.imports.slice(0, 6).map((im) => `<div class="row"><span class="ic-wrap neutral">${icon('doc')}</span>
+        <div class="txt"><div class="t">${esc(im.name || 'Import')}</div><div class="s">${im.count} ${im.count === 1 ? 'transaction' : 'transactions'}${im.from ? ' · ' + esc(A.fmtDay(im.from)) + ' – ' + esc(A.fmtDay(im.to)) + ' ' + esc(im.to.slice(0, 4)) : ''} · added ${esc(new Date(im.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }))}</div></div>
+        <button class="pill-btn" data-action="undo-import" data-id="${im.id}" style="color:var(--bad)">Undo</button></div>`).join('');
+    const taught = Object.keys(store.merchants).length;
+    return { title: 'Statement history', body: `<div class="screen"><button class="btn primary block" data-action="import-open">${icon('import')} Add a bank statement</button>
+      ${imports ? `<div class="rows">${imports}</div>` : `<div class="card"><div class="empty">${icon('doc')}<h3>No statements yet</h3><p>Statements you add show here, and one tap undoes a whole import.</p></div></div>`}
+      <p class="footer-note">${store.imports.length ? 'Undo removes everything that came from that import and nothing else. ' : ''}${taught ? `I have learned ${taught} ${taught === 1 ? 'name' : 'names'} from you. ` : ''}Excel, CSV and PDF statements work; rows already in your list are left out.</p></div>` };
+  },
+  automation() {
+    const st = store.settings;
+    const dayOpts = Array.from({ length: 28 }, (_, i) => i + 1).map((d) => `<option value="${d}" ${d === st.reportDay ? 'selected' : ''}>${ordinal(d)}</option>`).join('');
+    return { title: 'Reminders and budgets', body: `<div class="screen"><div class="rows">
+      <label class="row setting"><span class="row-ic">${icon('doc')}</span><span class="grow">Monthly report reminder</span><input type="checkbox" data-action="toggle-reports" ${st.reportsEnabled ? 'checked' : ''}></label>
+      ${st.reportsEnabled ? `<label class="row setting"><span class="row-ic">${icon('calendar')}</span><span class="grow">Remind me on the</span><select data-action="set-report-day">${dayOpts}</select></label>` : ''}
+      <label class="row setting"><span class="row-ic">${icon('refresh')}</span><span class="grow">Carry unspent budget to next month</span><input type="checkbox" data-action="toggle-rollover" ${st.budgetRollover ? 'checked' : ''}></label>
+    </div><p class="footer-note">${reportScheduleText()}</p></div>` };
+  },
+  appearance() {
+    const st = store.settings, theme = st.theme || 'auto', look = lookOf();
+    return { title: 'Appearance and security', body: `<div class="screen"><div class="rows">
+      <label class="row setting"><span class="row-ic">${icon('palette')}</span><span class="grow">Colours</span><select data-action="set-look"><option value="indigo" ${look === 'indigo' ? 'selected' : ''}>Soft indigo</option><option value="cobalt" ${look === 'cobalt' ? 'selected' : ''}>Alabaster & Cobalt</option><option value="obsidian" ${look === 'obsidian' ? 'selected' : ''}>Obsidian & Emerald</option><option value="gold" ${look === 'gold' ? 'selected' : ''}>Black and gold (classic)</option></select></label>
+      ${look !== 'indigo' ? '' : `<label class="row setting"><span class="row-ic">${icon('sparkles')}</span><span class="grow">Appearance</span><select data-action="set-theme"><option value="auto" ${theme === 'auto' ? 'selected' : ''}>Match my phone</option><option value="light" ${theme === 'light' ? 'selected' : ''}>Light</option><option value="dark" ${theme === 'dark' ? 'selected' : ''}>Dark</option></select></label>`}
+      <label class="row setting"><span class="row-ic">${icon('lock')}</span><span class="grow">Require a PIN to open</span><input type="checkbox" data-action="toggle-pin" ${st.pinHash ? 'checked' : ''}></label>
+      ${vaultAvailable() ? `<label class="row setting"><span class="row-ic">${icon('shield')}</span><span class="grow">Lock saved data with a passphrase</span><input type="checkbox" data-action="toggle-encrypt" ${store.encrypted ? 'checked' : ''}></label>` : ''}</div>
+      <p class="footer-note">The PIN is a screen lock: a 4–6 digit code asked when the app opens, and it cannot be recovered if forgotten. The passphrase goes further: it scrambles the data stored on this phone, receipt photos included, and you type it each time you open the app. If you forget it, nobody can get your data back, so keep a backup.</p></div></div>` };
+  },
+  data() {
+    const st = store.settings;
+    const lastExport = st.lastExport ? new Date(st.lastExport).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : 'never';
+    return { title: 'Backup and export', body: `<div class="screen"><div class="rows">
+      <button class="row setting" data-action="export-backup"><span class="row-ic">${icon('doc')}</span><span class="grow">Save full backup</span>${icon('chevR', 'chev')}</button>
+      <button class="row setting" data-action="import-backup"><span class="row-ic">${icon('refresh')}</span><span class="grow">Restore from backup</span>${icon('chevR', 'chev')}</button>
+      <button class="row setting" data-action="export-xlsx"><span class="row-ic">${icon('share')}</span><span class="grow">Export to Excel</span>${icon('chevR', 'chev')}</button>
+      <button class="row setting" data-action="export-csv"><span class="row-ic">${icon('share')}</span><span class="grow">Export to CSV</span>${icon('chevR', 'chev')}</button></div>
+      <p class="footer-note">Last export: ${lastExport}. Your data lives only in this browser on this phone — clearing ${onIOS ? "Safari's" : "your browser's"} website data deletes it, so save a backup to ${onIOS ? 'Files or iCloud Drive' : 'your Downloads folder or a cloud drive'} regularly.</p>
+      <div class="rows"><button class="row setting danger" data-action="erase"><span class="row-ic">${icon('trash')}</span><span class="grow">Erase all transactions</span></button></div></div>` };
+  },
+  about() {
+    const counts = CURRENCIES.map((c) => ({ c, n: store.transactions.filter((t) => t.currency === c.code).length })).filter((x) => x.n > 0);
+    return { title: 'About and privacy', body: `<div class="screen"><div class="rows">
+      ${counts.map((x) => `<div class="row setting"><span class="grow">${x.c.code} transactions</span><span class="value num">${x.n}</span></div>`).join('')}
+      <div class="row setting"><span class="grow">All transactions</span><span class="value num">${store.transactions.length}</span></div>
+      <div class="row setting"><span class="grow">Version</span><span class="value">4.0.0 (web)</span></div></div>
+      <p class="footer-note">Everything is stored on this device only. Statements are read on this phone and never uploaded. The only request the app makes is for exchange rates, and only when a home currency is set.</p></div>` };
+  },
+};
 
 function ordinal(n) { const s = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
 
@@ -707,9 +819,10 @@ function ordinal(n) { const s = ['th', 'st', 'nd', 'rd'], v = n % 100; return n 
 function reportActions(hash) {
   const standalone = window.navigator.standalone === true; // only an iPhone home-screen app cannot print; Android can
   const link = location.href.split('#')[0] + hash;
-  return `<div class="report-actions"><button class="btn secondary" data-action="close-report">${icon('x')} Close</button>${standalone
-    ? `<a class="btn primary" href="${esc(link)}" target="_blank" rel="noopener">${icon('share')} Open in Safari to save as PDF</a>`
-    : `<button class="btn primary" data-action="print-report">${icon('share')} Share / Save as PDF</button>`}</div>`;
+  // in a pushed screen the Back button replaces Close; this is the bar's action
+  return standalone
+    ? `<a class="pill-btn gold" href="${esc(link)}" target="_blank" rel="noopener">${icon('share')} Open in Safari</a>`
+    : `<button class="pill-btn gold" data-action="print-report">${icon('share')} PDF</button>`;
 }
 
 function renderReport(key) {
@@ -719,7 +832,7 @@ function renderReport(key) {
   const m = (v) => money(v);
   const catTable = (title, totals, total) => `<h3>${title}</h3><table>${totals.map((t) => `<tr><td style="width:40%">${esc(t.name)}</td><td><div class="rbar"><div style="width:${(t.share * 100).toFixed(1)}%"></div></div></td><td class="m" style="width:44px;text-align:right">${A.fmtPct(t.share)}</td><td class="r" style="width:100px">${m(t.total)}</td></tr>`).join('')}<tr><td><b>Total</b></td><td></td><td></td><td class="r">${m(total)}</td></tr></table>`;
   const largest = items.filter((t) => A.inMonth(t, key) && t.type === 'Expense').sort((a, b) => b.amount - a.amount).slice(0, 10);
-  return `<div class="report-wrap">${reportActions('#report-' + A.keyStr(key))}
+  return { title: `${A.keyTitle(key)} report`, actions: reportActions('#report-' + A.keyStr(key)), body: `<div class="report-page">
   <div class="report">
     <div class="eyebrow">Expense Tracker</div><h1>${esc(A.keyTitle(key))}</h1><div class="meta">Monthly report · ${esc(cur())} · generated ${new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</div>
     <div class="totals"><div><div class="l">Income</div><div class="v gold">${m(s.income)}</div></div><div><div class="l">Expense</div><div class="v slate">${m(s.expense)}</div></div><div><div class="l">${s.balance >= 0 ? 'Left over' : 'Overspent'}</div><div class="v ${s.balance >= 0 ? 'gold' : 'red'}">${signed(s.balance)}</div></div><div><div class="l">Transactions</div><div class="v">${s.count}</div></div></div>
@@ -730,7 +843,7 @@ function renderReport(key) {
     <h3>Balance, last six months</h3><table>${ins.balanceTrend.map((p) => `<tr><td>${esc(A.keyTitle(p.key))}</td><td class="m">in ${m(p.income)} · out ${m(p.expense)}</td><td class="r ${p.balance >= 0 ? 'gold' : 'red'}">${signed(p.balance)}</td></tr>`).join('')}</table>
     <h3>Largest expenses</h3><table>${largest.map((t) => `<tr><td class="m" style="width:60px">${esc(A.fmtDay(t.date))}</td><td>${esc(t.desc || t.category)}</td><td class="m">${esc(t.category)}</td><td class="r">${m(t.amount)}</td></tr>`).join('')}</table>
     <p class="meta" style="margin-top:16px">Amounts are in ${esc(cur())}.${showAll() ? ' Other currencies were converted at the latest rates.' : ' Transactions in other currencies are not included.'}</p>
-  </div></div>`;
+  </div></div>` };
 }
 
 function renderYear(year) {
@@ -740,7 +853,7 @@ function renderYear(year) {
   const prev = y.previous;
   const delta = (a, b) => (b > 0 ? `${a >= b ? '+' : '−'}${A.fmtPct(Math.abs(a - b) / b)}` : '–');
   const chart = C.columns(y.months, { formatY: C.compact });
-  return `<div class="report-wrap">${reportActions('#year-' + year)}
+  return { title: `${year} in review`, actions: reportActions('#year-' + year), body: `<div class="report-page">
   <div class="report">
     <div class="eyebrow">Expense Tracker</div><h1>${year} in review</h1><div class="meta">${y.activeMonths} ${y.activeMonths === 1 ? 'month' : 'months'} with data · ${esc(cur())} · ${y.count} transactions</div>
     <div class="totals"><div><div class="l">Income</div><div class="v gold">${m(y.income)}</div></div><div><div class="l">Expense</div><div class="v slate">${m(y.expense)}</div></div><div><div class="l">${y.balance >= 0 ? 'Saved' : 'Overspent'}</div><div class="v ${y.balance >= 0 ? 'gold' : 'red'}">${signed(y.balance)}</div></div><div><div class="l">Savings rate</div><div class="v">${y.income > 0 ? A.fmtPct(y.savingsRate) : '–'}</div></div></div>
@@ -753,27 +866,181 @@ function renderYear(year) {
     ${y.top.length ? `<h3>Where the money went</h3><table>${y.top.map((t) => `<tr><td style="width:40%">${esc(t.name)}</td><td><div class="rbar"><div style="width:${(t.share * 100).toFixed(1)}%"></div></div></td><td class="m" style="width:44px;text-align:right">${A.fmtPct(t.share)}</td><td class="r" style="width:100px">${m(t.total)}</td></tr>`).join('')}</table>` : ''}
     ${prev ? `<h3>Compared with ${year - 1}</h3><table><tr><td>Income</td><td class="m">${m(prev.income)} → ${m(y.income)}</td><td class="r">${delta(y.income, prev.income)}</td></tr><tr><td>Expense</td><td class="m">${m(prev.expense)} → ${m(y.expense)}</td><td class="r">${delta(y.expense, prev.expense)}</td></tr><tr><td>Saved</td><td class="m">${signed(prev.balance)} → ${signed(y.balance)}</td><td class="r"></td></tr></table>` : ''}
     <p class="meta" style="margin-top:16px">Amounts are in ${esc(cur())}.</p>
-  </div></div>`;
+  </div></div>` };
 }
 
 // ---------- Sheets (forms)
 let sheetState = null;
 
+let sheetThrow = null; // set when the sheet was thrown down by a finger, so it leaves at that speed
+let sheetHideTimer = 0;
 function openSheet(html, state = {}) {
   sheetState = state;
-  $('#sheet').innerHTML = `<div class="grab"></div>${html}`;
+  sheetReturn = lastTrigger;
+  const sheet = $('#sheet');
+  // reopening right after a close: cancel the old close so it cannot empty the new form
+  clearTimeout(sheetHideTimer); sheet._stopDrag?.();
+  sheet.classList.remove('dragging'); sheet.style.transform = '';
+  sheet.innerHTML = `<div class="grab"></div>${html}`;
   $('#sheet-backdrop').classList.remove('hidden');
-  $('#sheet').classList.remove('hidden');
-  requestAnimationFrame(() => { $('#sheet-backdrop').classList.add('show'); $('#sheet').classList.add('show'); });
+  sheet.classList.remove('hidden');
+  growFrom(sheet);
+  requestAnimationFrame(() => { $('#sheet-backdrop').classList.add('show'); sheet.classList.add('show'); });
+  focusSheet();
 }
 function closeSheet() {
-  $('#sheet-backdrop').classList.remove('show'); $('#sheet').classList.remove('show');
+  const sheet = $('#sheet');
+  $('#sheet-backdrop').classList.remove('show'); sheet.classList.remove('show');
   const wasOpen = !!sheetState;
-  setTimeout(() => { $('#sheet-backdrop').classList.add('hidden'); $('#sheet').classList.add('hidden'); $('#sheet').innerHTML = ''; sheetState = null; }, 320);
-  if (wasOpen) render(); // the screen underneath may have changed while the sheet was open
+  const thrown = sheet.classList.contains('dragging');
+  // a sheet pulled or thrown down keeps going from where the finger left it; otherwise it slides away
+  if (thrown && sheet._throwAway) sheet._throwAway(sheetThrow || 0, () => { if (!sheet.classList.contains('show')) { sheet.classList.remove('dragging'); sheet.style.transform = ''; } });
+  sheetThrow = null;
+  clearTimeout(sheetHideTimer);
+  sheetHideTimer = setTimeout(() => { $('#sheet-backdrop').classList.add('hidden'); sheet.classList.add('hidden'); sheet.innerHTML = ''; sheet.classList.remove('dragging'); sheet.style.transform = ''; sheetState = null; }, thrown ? 380 : 320);
+  if (wasOpen) renderAnimated(); // the screen underneath may have changed while the sheet was open
+  if (wasOpen) returnFocus(sheetReturn);
 }
 function paintSheet(html, st) {
-  if ($('#sheet').classList.contains('hidden')) openSheet(html, st); else $('#sheet').innerHTML = `<div class="grab"></div>${html}`;
+  if ($('#sheet').classList.contains('hidden') || !$('#sheet').classList.contains('show')) openSheet(html, st); // closed, or still closing
+  else { $('#sheet').innerHTML = `<div class="grab"></div>${html}`; revealPicked(); }
+}
+
+// ---- focus and motion around sheets and dialogs (display only)
+// Where the last tap landed, and which control it was, so a form on a wide screen grows out of it and focus can go back to it.
+let lastPointer = null, lastTrigger = null, sheetReturn = null;
+document.addEventListener('pointerdown', (e) => { lastPointer = { x: e.clientX, y: e.clientY, at: Date.now() }; }, true);
+document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-action], #tabbar button'); if (b && !b.closest('#sheet') && !b.closest('.gm-layer')) lastTrigger = describe(b); }, true);
+// A control is described by its action and data, because the screen is redrawn and the element itself is gone by the time focus returns.
+function describe(el) {
+  const sel = ['action', 'id', 'tab', 'category', 'key'].filter((k) => el.dataset[k]).map((k) => `[data-${k}="${CSS.escape(el.dataset[k])}"]`).join('');
+  return { sel: sel || null, el, kb: Date.now() - (lastPointer?.at || 0) > 600 };
+}
+function returnFocus(t) {
+  if (!t) return;
+  const scope = stack?.depth ? stack.top().el : screenEl(ui.tab);
+  const el = (t.el && t.el.isConnected ? t.el : null) || (t.sel ? scope?.querySelector(t.sel) || document.querySelector(`#tabbar ${t.sel}, #fab${t.sel}`) : null);
+  if (el) el.focus({ preventScroll: true });
+}
+// On a wide screen the form is a dialog: it grows from the point that was tapped (or from the control's centre for the keyboard).
+function growFrom(panel, always = false) {
+  if (!panel) return;
+  if (!always && !window.matchMedia(WIDE).matches) { panel.style.removeProperty('--origin'); return; }
+  let p = lastPointer && Date.now() - lastPointer.at < 1500 ? lastPointer : null;
+  if (!p && lastTrigger?.el?.isConnected) { const r = lastTrigger.el.getBoundingClientRect(); p = { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
+  if (p) panel.style.setProperty('--origin', `${Math.round(p.x - panel.offsetLeft)}px ${Math.round(p.y - panel.offsetTop)}px`);
+}
+// Focus moves into the form at once (the amount for a new entry, otherwise the title), without waiting for the animation.
+function focusSheet() {
+  const sheet = $('#sheet');
+  const first = sheet.querySelector('[autofocus]');
+  const head = sheet.querySelector('.sheet-head h2');
+  if (head) head.setAttribute('tabindex', '-1');
+  (first || head || sheet).focus({ preventScroll: true });
+  revealPicked();
+}
+// The chosen category sits in view in the scrolling picker.
+function revealPicked() {
+  const pick = $('#sheet .cat-pick'), on = pick?.querySelector('input:checked')?.closest('.cat-opt');
+  if (pick && on && pick.scrollWidth > pick.clientWidth) pick.scrollLeft = Math.max(0, on.offsetLeft - pick.clientWidth / 2 + on.offsetWidth / 2);
+}
+// Escape closes the top dialog or the form; Tab stays inside whichever is open.
+document.addEventListener('keydown', (e) => {
+  const menu = document.querySelector('.gm-layer');
+  if (menu && e.key === 'Escape') { e.preventDefault(); menu._close?.(); return; }
+  const modal = [...document.querySelectorAll('.modal-backdrop')].pop();
+  const layer = modal || ($('#sheet').classList.contains('show') ? $('#sheet') : null);
+  if (!layer) {
+    // Escape also goes back from a pushed screen (Back, the browser's back and swipe back do the same)
+    const covered = $('#flow')?.classList.contains('show') || ($('#lock') && !$('#lock').classList.contains('hidden'));
+    if (e.key === 'Escape' && stack?.depth && !covered && !e.target.matches?.('input, textarea, select')) { e.preventDefault(); stack.pop(); }
+    return;
+  }
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    if (modal) modal.click(); // the same as tapping outside: Cancel
+    else layer.querySelector('[data-action="sheet-cancel"]')?.click();
+    return;
+  }
+  if (e.key !== 'Tab') return;
+  const items = [...layer.querySelectorAll('button:not([disabled]), [href], input:not([type="hidden"]):not(.hidden), select, textarea, [tabindex]:not([tabindex="-1"])')].filter((x) => x.offsetParent !== null);
+  if (!items.length) return;
+  const first = items[0], last = items[items.length - 1];
+  if (!layer.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+  else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+});
+
+// Redraws the screen, then rows that stayed slide to their new place, a new row settles in with a brief tint and a removed
+// row fades where it was. Only transform and opacity move; nothing waits for an animation and taps go straight through.
+function renderAnimated() {
+  const app = stack?.depth ? stack.top().el : screenEl(ui.tab);
+  if (!app) { render(); return; }
+  const tab = ui.tab, vh = window.innerHeight;
+  const before = new Map();
+  for (const el of app.querySelectorAll('.row.tx[data-id]')) {
+    const r = el.getBoundingClientRect();
+    if (r.bottom > -40 && r.top < vh + 40) before.set(el.dataset.id, { r, el });
+  }
+  const known = new Set([...app.querySelectorAll('.row.tx[data-id]')].map((el) => el.dataset.id));
+  render();
+  if (ui.tab !== tab || !known.size) return;
+  const still = reduceMotion();
+  const seen = new Set();
+  let entering = 0;
+  for (const el of app.querySelectorAll('.row.tx[data-id]')) {
+    const id = el.dataset.id; seen.add(id);
+    const r = el.getBoundingClientRect();
+    if (r.bottom < 0 || r.top > vh) continue;
+    const old = before.get(id);
+    if (old) {
+      const dy = old.r.top - r.top;
+      if (!still && Math.abs(dy) > 1) el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 280, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
+    } else if (!known.has(id) && entering < 8) {
+      el.classList.add('just-added'); // a tint that fades, kept under reduced motion so the change is still noticed
+      if (!still) el.animate([{ opacity: 0, transform: 'translateY(8px) scale(0.98)' }, { opacity: 1, transform: 'none' }], { duration: 220, delay: 80 + entering * 30, easing: 'cubic-bezier(0.05, 0.7, 0.1, 1)', fill: 'backwards' });
+      entering++;
+    }
+  }
+  if (still) return;
+  for (const [id, { r, el }] of before) {
+    if (seen.has(id)) continue;
+    const ghost = el.cloneNode(true);
+    ghost.className = 'row tx row-ghost'; ghost.setAttribute('aria-hidden', 'true'); ghost.removeAttribute('data-action'); ghost.removeAttribute('data-id');
+    Object.assign(ghost.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+    document.body.appendChild(ghost);
+    ghost.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(0.96)' }], { duration: 180, easing: 'cubic-bezier(0.3, 0, 0.8, 0.15)', fill: 'forwards' }).onfinish = () => ghost.remove();
+  }
+}
+
+// Big figures roll from their old value to the new one when something is added or deleted, so the change is seen where it happens.
+// Screen readers get the final text once (the rolling copy is hidden from them).
+const rolled = new Map();
+function rollNumbers() {
+  const scope = stack?.depth ? stack.top().el : screenEl(ui.tab);
+  if (!scope) return;
+  scope.querySelectorAll('[data-roll]').forEach((el, i) => {
+    const key = `${ui.tab}|${A.keyStr(ui.month)}|${cur()}|${i}`;
+    const to = +el.dataset.roll;
+    const prev = rolled.get(key);
+    const from = prev ? prev.shown : undefined;
+    if (prev) cancelAnimationFrame(prev.raf);
+    const state = { shown: to, raf: 0 };
+    rolled.set(key, state);
+    const vis = el.querySelector('.roll');
+    if (from === undefined || Math.abs(from - to) < 0.005 || reduceMotion() || !vis) return;
+    const start = performance.now(), dur = 450;
+    const ease = (t) => 1 - Math.pow(1 - t, 3);
+    const paint = (v) => { vis.innerHTML = v < 0 ? `−${moneyHTML(-v)}` : moneyHTML(v); };
+    const step = (now) => {
+      const t = Math.min(1, (now - start) / dur);
+      state.shown = from + (to - from) * ease(t);
+      paint(t < 1 ? Math.round(state.shown * 100) / 100 : to);
+      if (t < 1) state.raf = requestAnimationFrame(step); else state.shown = to;
+    };
+    paint(from);
+    state.raf = requestAnimationFrame(step);
+  });
 }
 
 // ---- transaction form
@@ -806,14 +1073,17 @@ function renderTxForm() {
   const remaining = total - splitTotal;
   const html = `<div class="sheet-head"><button class="cancel" data-action="sheet-cancel">Cancel</button><h2>${editing ? 'Edit transaction' : 'New transaction'}</h2><button class="save" data-action="sheet-save" ${canSaveTx(v) ? '' : 'disabled'}>Save</button></div>
   <div class="sheet-body">
-    <div class="seg">${['Expense', 'Income'].map((t) => `<button class="${v.type === t ? 'on' : ''}" data-action="f-type" data-value="${t}">${t}</button>`).join('')}</div>
-    <div class="field"><label>Amount</label><div class="control"><input class="amount num" inputmode="decimal" placeholder="0.00" value="${esc(v.amount)}" data-field="amount" ${editing ? '' : 'autofocus'}>
-      <select data-field="currency" aria-label="Currency" style="flex:0 0 auto">${CURRENCIES.map((c) => `<option value="${c.code}" ${c.code === v.currency ? 'selected' : ''}>${c.code}</option>`).join('')}</select></div></div>
+    <div class="seg" data-seg="ftype" data-i="${v.type === 'Income' ? 1 : 0}" style="--i:${v.type === 'Income' ? 1 : 0};--n:2"><span class="seg-ind" aria-hidden="true"></span>${['Expense', 'Income'].map((t) => `<button class="${v.type === t ? 'on' : ''}" aria-pressed="${v.type === t}" data-action="f-type" data-value="${t}">${t}</button>`).join('')}</div>
+    <div class="field amount-field ${v.type === 'Income' ? 'in' : 'out'}"><label for="f-amount">Amount</label><div class="control"><input id="f-amount" class="amount num" inputmode="decimal" placeholder="0.00" value="${esc(v.amount)}" data-field="amount" aria-describedby="err-amount" ${editing ? '' : 'autofocus'}>
+      <span class="cur-pill">${esc(v.currency)}${icon('chevD', 'ic-sm')}<select data-field="currency" aria-label="Currency">${CURRENCIES.map((c) => `<option value="${c.code}" ${c.code === v.currency ? 'selected' : ''}>${c.code}</option>`).join('')}</select></span></div>
+      <div class="err" id="err-amount" role="alert"></div></div>
     <div class="field"><label>Description</label><div class="control"><input value="${esc(v.desc)}" data-field="desc" placeholder="What was it? e.g. Lidl, Rent, Uber" autocomplete="off"></div>
       ${suggestions.length ? `<div class="suggest">${suggestions.map((s) => `<button data-action="f-suggest" data-value="${esc(s)}">${esc(s)}</button>`).join('')}</div>` : ''}</div>
     ${st.raw ? `<div class="field"><label>Your bank's wording</label><div class="rawbox">${esc(st.raw)}</div></div>` : ''}
-    <div class="field"><label>Category</label><div class="control">${icon('tag')}<select data-field="category">${catList.length ? catList.map((n) => `<option value="${esc(n)}" ${n === v.category ? 'selected' : ''}>${esc(n)}</option>`).join('') : '<option value="">No categories — add one in Categories</option>'}</select>${icon('chevD')}</div>
-      <div class="hint auto" id="auto-hint">${v.auto ? `${icon('sparkles', 'ic-sm')} Filled in from ${v.auto === 'keyword' ? 'the name' : 'your past entries'}` : ''}</div></div>
+    <fieldset class="field cat-field"><legend>Category</legend>${catList.length
+      ? `<div class="cat-pick" role="radiogroup" aria-label="Category">${catList.map((n) => `<label class="cat-opt" style="${catStyle(n)}"><input type="radio" name="f-category" value="${esc(n)}" data-field="category" ${n === v.category ? 'checked' : ''}><span class="ic-wrap cat">${icon(catIcon(n))}</span><span class="cn">${esc(n)}</span></label>`).join('')}</div>`
+      : '<div class="hint warn">No categories — add one in Categories</div>'}
+      <div class="hint auto" id="auto-hint">${v.auto ? `${icon('sparkles', 'ic-sm')} Filled in from ${v.auto === 'keyword' ? 'the name' : 'your past entries'}` : ''}</div></fieldset>
     ${!editing && v.type === 'Expense' ? (v.splits.length ? `<div class="field"><label>Split across categories</label>
       ${v.splits.map((s, i) => `<div class="control split"><select data-split="category" data-i="${i}">${names.map((n) => `<option value="${esc(n)}" ${n === s.category ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select><input class="num" inputmode="decimal" placeholder="0.00" value="${esc(s.amount)}" data-split="amount" data-i="${i}" style="flex:0 0 96px;text-align:right"><button data-action="f-split-remove" data-i="${i}" aria-label="Remove part">${icon('x')}</button></div>`).join('')}
       <div class="hint ${Math.abs(remaining) > 0.004 ? 'warn' : ''}">${Math.abs(remaining) > 0.004 ? `${money(Math.abs(remaining), v.currency)} ${remaining > 0 ? 'still to assign' : 'too much'} — the parts must add up to the amount above` : 'Parts add up. The category above is ignored.'}</div>
@@ -822,11 +1092,12 @@ function renderTxForm() {
     ${!editing && v.type === 'Expense' ? (v.owe ? `<div class="field"><label>Someone owes me for this</label><div class="control split">${icon('people')}<input value="${esc(v.owePerson)}" data-field="owePerson" placeholder="Who?" autocomplete="off"><input class="num" inputmode="decimal" placeholder="0.00" value="${esc(v.oweAmount)}" data-field="oweAmount" style="flex:0 0 96px;text-align:right"><button data-action="f-owe-remove" aria-label="Remove">${icon('x')}</button></div>${personChips(v.owePerson)}
       <div class="hint">${v.owePerson.trim() && num(v.oweAmount) > 0 ? `${esc(v.owePerson.trim().split(' ')[0])} will show under Who owes me, for ${money(num(v.oweAmount), v.currency)}.` : 'Enter the name and how much they owe you.'}</div></div>`
       : `<button class="link-btn left" data-action="f-owe-add">Someone owes me for this</button>`) : ''}
-    <div class="field"><label>Date</label><div class="control">${icon('calendar')}<input type="date" value="${v.date}" data-field="date"><input type="time" value="${esc(v.time)}" data-field="time" aria-label="Time (optional)" style="flex:0 0 auto"></div></div>
-    ${accounts.length ? `<div class="field"><label>Account</label><div class="control">${icon('card')}<select data-field="account"><option value="" ${!v.account ? 'selected' : ''}>No account</option>${accounts.map((a) => `<option value="${a.id}" ${a.id === v.account ? 'selected' : ''}>${esc(a.name)} (${a.currency})</option>`).join('')}</select>${icon('chevD')}</div></div>` : ''}
+    <div class="field"><label for="f-date">Date</label><div class="control">${icon('calendar')}<input id="f-date" type="date" value="${v.date}" data-field="date" aria-describedby="err-date"><input type="time" value="${esc(v.time)}" data-field="time" aria-label="Time (optional)" style="flex:0 0 auto"></div>
+      <div class="err" id="err-date" role="alert"></div></div>
+    ${accounts.length ? `<div class="field"><label>Account</label><div class="control">${icon('card')}<select data-field="account" aria-label="Account"><option value="" ${!v.account ? 'selected' : ''}>No account</option>${accounts.map((a) => `<option value="${a.id}" ${a.id === v.account ? 'selected' : ''}>${esc(a.name)} (${a.currency})</option>`).join('')}</select>${icon('chevD')}</div></div>` : ''}
     <div class="field"><label>Tags (optional)</label><div class="control"><input value="${esc(v.tags)}" data-field="tags" placeholder="e.g. trip to Goa, work" autocomplete="off"></div></div>
     <div class="field"><label>Receipt (optional)</label><div id="receipt-box">${receiptHTML()}</div><input type="file" id="file-receipt" accept="image/*" class="hidden"></div>
-    ${editing ? '' : `<div class="field"><label>Repeat</label><div class="control">${icon('refresh')}<select data-field="repeat"><option value="" ${!v.repeat ? 'selected' : ''}>Never</option><option value="Weekly" ${v.repeat === 'Weekly' ? 'selected' : ''}>Weekly</option><option value="Monthly" ${v.repeat === 'Monthly' ? 'selected' : ''}>Monthly</option></select>${icon('chevD')}</div>
+    ${editing ? '' : `<div class="field"><label>Repeat</label><div class="control">${icon('refresh')}<select data-field="repeat" aria-label="Repeat"><option value="" ${!v.repeat ? 'selected' : ''}>Never</option><option value="Weekly" ${v.repeat === 'Weekly' ? 'selected' : ''}>Weekly</option><option value="Monthly" ${v.repeat === 'Monthly' ? 'selected' : ''}>Monthly</option></select>${icon('chevD')}</div>
       <div class="hint">${v.repeat ? `Recorded on the chosen date, then added automatically every ${v.repeat === 'Weekly' ? 'week' : 'month'}. Manage it under Settings.` : 'Choose Weekly or Monthly for things like rent, salary or subscriptions.'}</div></div>`}
     ${editing ? `<button class="btn secondary block" data-action="f-repeat-today">${icon('refresh')} Add again for today</button><button class="btn danger block" data-action="f-delete">Delete transaction</button>` : ''}
   </div>`;
@@ -836,7 +1107,7 @@ function renderTxForm() {
 function receiptHTML() {
   const st = sheetState;
   if (st.receipt) return `<div class="thumb-row"><img class="thumb" alt="Receipt" data-action="view-receipt"><button class="pill-btn" data-action="f-receipt-remove" style="color:var(--bad)">Remove</button></div>`;
-  if (st.hadReceipt && !st.receiptChanged) return `<div class="hint">Loading photo…</div>`;
+  if (st.hadReceipt && !st.receiptChanged) return `<div class="thumb-row" aria-busy="true"><span class="skel thumb"></span><span class="sr">Loading photo…</span></div>`;
   return `<button class="btn secondary block" data-action="f-receipt-add">${icon('camera')} Add receipt photo</button>`;
 }
 function paintReceipt() {
@@ -878,6 +1149,8 @@ function autoFill(v) {
   if (!s || !store.categoryNames(v.type).includes(s.category)) { if (v.auto) { v.auto = null; if (hint) hint.innerHTML = ''; } return; }
   v.category = s.category; v.auto = s.source;
   if (sel) sel.value = s.category;
+  const pick = [...document.querySelectorAll('#sheet input[data-field="category"]')].find((r) => r.value === s.category);
+  if (pick) { pick.checked = true; revealPicked(); }
   if (hint) hint.innerHTML = `${icon('sparkles', 'ic-sm')} Filled in from ${s.source === 'keyword' ? 'the name' : 'your past entries'}`;
   const amt = $('#sheet input[data-field="amount"]');
   if (s.amount && !num(v.amount) && amt) { v.amount = s.amount.toFixed(2); amt.value = v.amount; }
@@ -942,9 +1215,9 @@ function renderCategoryForm() {
   <div class="sheet-body">
     <div class="field"><label>Name</label><div class="control"><input value="${esc(v.name)}" data-field="name" placeholder="Category name" ${editing ? '' : 'autofocus'}></div>${dup ? '<div class="hint warn">A category with this name already exists.</div>' : ''}</div>
     ${editing ? `<div class="field"><label>Type</label><div class="control"><span style="padding:12px 0">${v.type}</span></div><div class="hint">Renaming also updates the transactions that use this category.</div></div>`
-      : `<div class="seg">${['Expense', 'Income'].map((t) => `<button class="${v.type === t ? 'on' : ''}" data-action="f-ctype" data-value="${t}">${t}</button>`).join('')}</div>`}
+      : `<div class="seg" data-seg="ctype" data-i="${v.type === 'Income' ? 1 : 0}" style="--i:${v.type === 'Income' ? 1 : 0};--n:2"><span class="seg-ind" aria-hidden="true"></span>${['Expense', 'Income'].map((t) => `<button class="${v.type === t ? 'on' : ''}" aria-pressed="${v.type === t}" data-action="f-ctype" data-value="${t}">${t}</button>`).join('')}</div>`}
     ${v.type === 'Expense' ? `<div class="field"><label>Monthly budget</label><div class="control"><input class="num" inputmode="decimal" placeholder="No budget" value="${esc(v.budget)}" data-field="budget"><select data-field="budgetCurrency" style="flex:0 0 auto">${CURRENCIES.map((c) => `<option value="${c.code}" ${c.code === v.budgetCurrency ? 'selected' : ''}>${c.code}</option>`).join('')}</select></div>
-      <div class="hint">The dashboard shows how much of this limit is used each month; silver at 80%, red when exceeded. Leave empty for no budget.</div></div>` : ''}
+      <div class="hint">The dashboard shows how much of this limit is used each month; amber at 80%, red when exceeded. Leave empty for no budget.</div></div>` : ''}
     ${editing ? `<button class="btn danger block" data-action="f-delete-category">Delete category${used ? ` (${used} transactions keep the name)` : ''}</button>` : ''}
   </div>`;
   paintSheet(html, st);
@@ -1162,14 +1435,25 @@ function viewReceipt(blob) {
 }
 
 // ---------- events
+document.addEventListener('keydown', (e) => {
+  const cell = e.target.closest?.('.hm-cell');
+  if (cell && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); cell.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
+});
 document.addEventListener('click', async (e) => {
   const cell = e.target.closest('.hm-cell');
-  if (cell) { const d = String(cell.dataset.day).padStart(2, '0'); ui.tx = { search: '', type: 'All', category: '', day: `${A.keyStr(ui.insightsMonth)}-${d}` }; ui.tab = 'transactions'; render(); window.scrollTo(0, 0); return; }
+  if (cell) { const d = String(cell.dataset.day).padStart(2, '0'); showActivity({ day: `${A.keyStr(ui.insightsMonth)}-${d}` }); return; }
   const btn = e.target.closest('[data-action]');
   if (!btn) return;
   const a = btn.dataset.action;
   if (OPENERS.has(a)) hideToast();
-  if (a === 'go') { ui.tab = btn.dataset.tab; render(); window.scrollTo(0, 0); }
+  if (a === 'go') { const t = btn.dataset.tab; if (ROOT.includes(t)) selectTab(t); else pushRoute({ kind: t }, describe(btn)); }
+  else if (a === 'currency-menu') openCurrencyMenu(btn);
+  else if (a === 'tx-filter-menu') {
+    const f = ui.tx;
+    growMenu({ trigger: btn, label: 'Filter by category', width: 272,
+      items: [{ id: '', label: 'All categories', checked: !f.category, icon: icon('grid') }, ...(ui.txCategories || []).map((n) => ({ id: n, label: n, checked: f.category === n, icon: icon(catIcon(n)), style: catStyle(n) }))],
+      onSelect: (it) => { ui.tx.category = it.id; render(); screenEl('transactions').querySelector('[data-action="tx-filter-menu"]')?.focus({ preventScroll: true }); } });
+  }
   else if (a === 'step') {
     const delta = +btn.dataset.delta;
     const scope = btn.dataset.scope;
@@ -1182,9 +1466,9 @@ document.addEventListener('click', async (e) => {
   else if (a === 'add') txForm();
   else if (a === 'quick-add') { const t = store.transactions.find((x) => x.id === btn.dataset.id); if (t) txForm({ prefill: t }); }
   else if (a === 'edit') { const t = store.transactions.find((x) => x.id === btn.dataset.id); if (t) txForm({ tx: t }); }
-  else if (a === 'show-category') { ui.tx = { search: '', type: 'All', category: btn.dataset.category, day: '' }; ui.tab = 'transactions'; render(); window.scrollTo(0, 0); }
-  else if (a === 'show-income-all') { ui.tx = { search: '', type: 'Income', category: '', day: '' }; ui.tab = 'transactions'; render(); window.scrollTo(0, 0); }
-  else if (a === 'show-category-all') { ui.tx = { search: '', type: 'Expense', category: '', day: '' }; ui.tab = 'transactions'; render(); window.scrollTo(0, 0); }
+  else if (a === 'show-category') showActivity({ category: btn.dataset.category });
+  else if (a === 'show-income-all') showActivity({ type: 'Income' });
+  else if (a === 'show-category-all') showActivity({ type: 'Expense' });
   else if (a === 'tx-type') { ui.tx.type = btn.dataset.value; render(); }
   else if (a === 'tx-clear-category') { ui.tx.category = ''; render(); }
   else if (a === 'tx-clear-day') { ui.tx.day = ''; render(); }
@@ -1273,12 +1557,12 @@ document.addEventListener('click', async (e) => {
   }
   else if (a === 'import-backup') $('#file-json').click();
   else if (a === 'erase') { if (await ask('Every transaction, in every currency, is removed from this phone. Categories and Who owes me are kept. This cannot be undone.', { title: 'Erase all transactions?', confirmText: 'Erase' })) { store.eraseAllTransactions(); catIndex = null; toast('All transactions erased'); } }
-  else if (a === 'open-report') { ui.report = btn.dataset.key; render(); window.scrollTo(0, 0); }
-  else if (a === 'open-year') { ui.year = +btn.dataset.year; render(); window.scrollTo(0, 0); }
-  else if (a === 'close-report') { ui.report = null; ui.year = null; if (location.hash) history.replaceState(null, '', location.pathname); render(); }
+  else if (a === 'open-report') pushRoute({ kind: 'report', key: btn.dataset.key }, describe(btn));
+  else if (a === 'open-year') pushRoute({ kind: 'year', year: +btn.dataset.year }, describe(btn));
+  else if (a === 'close-report') stack.pop();
   else if (a === 'print-report') window.print();
   else if (a === 'dismiss-report-banner') { const seen = store.settings.reportsSeen || []; seen.push(btn.dataset.key); store.setSetting('reportsSeen', seen); }
-  else if (a === 'open-report-banner') { const seen = store.settings.reportsSeen || []; seen.push(btn.dataset.key); store.state.settings.reportsSeen = seen; const [y, m] = btn.dataset.key.split('-').map(Number); ui.insightsMonth = { year: y, month: m }; ui.report = btn.dataset.key; store.commit(); }
+  else if (a === 'open-report-banner') { const seen = store.settings.reportsSeen || []; seen.push(btn.dataset.key); store.state.settings.reportsSeen = seen; const [y, m] = btn.dataset.key.split('-').map(Number); ui.insightsMonth = { year: y, month: m }; store.commit(); pushRoute({ kind: 'report', key: btn.dataset.key }, describe(btn)); }
   else if (a === 'dismiss-backup-banner') store.setSetting('lastBackupPrompt', Date.now());
   else if (a === 'pin') await pinPress(btn.dataset.value);
   else if (a === 'pin-back') { pinEntry = pinEntry.slice(0, -1); renderDots(); }
@@ -1313,6 +1597,28 @@ document.addEventListener('input', (e) => {
   if (el.dataset.action === 'tx-search') { ui.tx.search = el.value; renderList(); }
 });
 
+// Inline checks in the transaction form. They use the same rules as canSaveTx and only explain, next to the field,
+// why Save is still greyed out. A field is checked once the person has left it, then live as they fix it.
+function showTxErrors() {
+  if (sheetState?.kind !== 'tx') return;
+  const v = sheetState.values;
+  const set = (id, input, msg) => {
+    const box = document.getElementById(id), el = document.getElementById(input);
+    if (!box || !el) return;
+    const show = el.dataset.touched && msg ? msg : '';
+    if (box.textContent !== show) box.textContent = show;
+    el.setAttribute('aria-invalid', show ? 'true' : 'false');
+    box.closest('.field')?.classList.toggle('invalid', !!show);
+  };
+  set('err-amount', 'f-amount', num(v.amount) > 0 ? '' : String(v.amount || '').trim() ? 'Enter an amount above 0' : 'Enter the amount');
+  set('err-date', 'f-date', v.date ? '' : 'Choose a date');
+}
+document.addEventListener('focusout', (e) => {
+  const el = e.target;
+  if (sheetState?.kind === 'tx' && (el.id === 'f-amount' || el.id === 'f-date')) { el.dataset.touched = '1'; showTxErrors(); }
+});
+document.addEventListener('input', (e) => { if (sheetState?.kind === 'tx' && e.target.closest?.('#sheet')) showTxErrors(); });
+
 document.addEventListener('change', async (e) => {
   const el = e.target;
   const a = el.dataset.action;
@@ -1336,7 +1642,6 @@ document.addEventListener('change', async (e) => {
   else if (a === 'set-currency-default') store.setSetting('currency', el.value);
   else if (a === 'set-home') { store.state.settings.homeCurrency = el.value || null; if (!el.value) store.state.settings.showAll = false; store.commit(); if (el.value) refreshRates(true).then((ok) => { if (ok) render(); }); }
   else if (a === 'pick-month') { const [y, m] = el.value.split('-').map(Number); if (y && m) { if (el.dataset.scope === 'ins') ui.insightsMonth = { year: y, month: m }; else ui.month = { year: y, month: m }; render(); } }
-  else if (a === 'tx-category') { ui.tx.category = el.value; render(); }
   else if (a === 'f-record') { if (sheetState) sheetState.values.record = el.checked; }
   else if (a === 'toggle-reports') store.setSetting('reportsEnabled', el.checked);
   else if (a === 'set-theme') { store.setSetting('theme', el.value); applyTheme(); }
@@ -1538,7 +1843,7 @@ function banners() {
   if (store.blocked) {
     out += `<div class="banner warn">${icon('shield')}<div class="txt">Your saved data could not be read, and there is no room to keep a copy. Nothing new is being saved, so the original stays untouched. Save a copy to a file first.</div><button data-action="save-damaged">Save a copy</button><button data-action="start-fresh">Start fresh</button></div>`;
   } else if (store.recovery && !ui.hideRecovery) {
-    out += `<div class="banner warn">${icon('shield')}<div class="txt">Your saved data could not be read, so the app started empty. A copy of the damaged data was kept. Save it to a file in case it can be fixed.</div><button data-action="save-damaged">Save a copy</button><button class="muted" data-action="dismiss-damaged">${icon('x')}</button></div>`;
+    out += `<div class="banner warn">${icon('shield')}<div class="txt">Your saved data could not be read, so the app started empty. A copy of the damaged data was kept. Save it to a file in case it can be fixed.</div><button data-action="save-damaged">Save a copy</button><button class="muted" aria-label="Dismiss" data-action="dismiss-damaged">${icon('x')}</button></div>`;
   }
   if (st.reportsEnabled) {
     const d = new Date();
@@ -1546,20 +1851,26 @@ function banners() {
       const key = A.prevKey(A.currentKey());
       const ks = A.keyStr(key);
       const hasData = ledger().some((t) => A.inMonth(t, key));
-      if (hasData && !(st.reportsSeen || []).includes(ks)) out += `<div class="banner">${icon('doc')}<div class="txt">Your ${esc(A.keyTitle(key))} report is ready.</div><button data-action="open-report-banner" data-key="${ks}">View</button><button class="muted" data-action="dismiss-report-banner" data-key="${ks}">${icon('x')}</button></div>`;
+      if (hasData && !(st.reportsSeen || []).includes(ks)) out += `<div class="banner">${icon('doc')}<div class="txt">Your ${esc(A.keyTitle(key))} report is ready.</div><button data-action="open-report-banner" data-key="${ks}">View</button><button class="muted" aria-label="Dismiss" data-action="dismiss-report-banner" data-key="${ks}">${icon('x')}</button></div>`;
     }
   }
   const days = 30 * 86400000;
   const last = Math.max(st.lastExport || 0, st.lastBackupPrompt || 0);
   if (store.transactions.length > 0 && Date.now() - last > days && (st.lastExport || store.transactions.length > 20)) {
-    out += `<div class="banner">${icon('shield')}<div class="txt">It's been a while since your last backup. Save one to ${onIOS ? 'Files or iCloud Drive' : 'your Downloads folder or a cloud drive'}.</div><button data-action="go" data-tab="settings">Backup</button><button class="muted" data-action="dismiss-backup-banner">${icon('x')}</button></div>`;
+    out += `<div class="banner">${icon('shield')}<div class="txt">It's been a while since your last backup. Save one to ${onIOS ? 'Files or iCloud Drive' : 'your Downloads folder or a cloud drive'}.</div><button data-action="go" data-tab="data">Backup</button><button class="muted" aria-label="Dismiss" data-action="dismiss-backup-banner">${icon('x')}</button></div>`;
   }
   return out;
 }
 
 // ---------- render
+// The app shell: four section screens (each keeps its own scroll position), a floating pill to move between them, and a
+// stack of screens pushed on top. render() redraws whatever is on top; covered screens are redrawn when they are revealed.
+const screenEl = (tab) => document.getElementById(`screen-${tab}`);
+const stale = new Set(ROOT);
+let pill = null, stack = null;
+
 function renderList() {
-  const screen = $('#app .screen');
+  const screen = screenEl('transactions')?.querySelector('.screen');
   if (!screen || ui.tab !== 'transactions') return;
   const temp = document.createElement('div'); temp.innerHTML = renderTransactions();
   const newList = temp.querySelector('.list'), newNote = temp.querySelector('.footer-note');
@@ -1567,52 +1878,165 @@ function renderList() {
   screen.querySelector('.footer-note').replaceWith(newNote);
 }
 
-function render() {
-  const app = $('#app');
-  if (ui.report || ui.year) {
-    app.innerHTML = ui.year ? renderYear(ui.year) : renderReport({ year: +ui.report.slice(0, 4), month: +ui.report.slice(5, 7) });
-    $('#tabbar').classList.add('hidden'); return;
+// Keep the focused control and the scroll position of inner scrollers across a redraw.
+function keepState(container, paint) {
+  const a = document.activeElement;
+  const focus = a && container.contains(a) && a !== container ? (a.id ? `#${CSS.escape(a.id)}` : describe(a).sel) : null;
+  const sel = a && a.id === 'entry-text' ? { start: a.selectionStart, end: a.selectionEnd } : null;
+  const scrolls = new Map([...container.querySelectorAll('[data-keep-scroll]')].map((el) => [el.dataset.keepScroll, el.scrollTop]));
+  paint();
+  for (const el of container.querySelectorAll('[data-keep-scroll]')) if (scrolls.has(el.dataset.keepScroll)) el.scrollTop = scrolls.get(el.dataset.keepScroll);
+  if (focus) {
+    const el = container.querySelector(focus);
+    if (el) { el.focus({ preventScroll: true }); if (sel) try { el.setSelectionRange(sel.start, sel.end); } catch { /* not a text field */ } }
   }
-  $('#tabbar').classList.remove('hidden');
-  const screens = { dashboard: renderDashboard, insights: renderInsights, transactions: renderTransactions, categories: renderCategories, owed: renderOwed, settings: renderSettings };
-  let html = screens[ui.tab]();
-  const b = banners();
-  if (b) html = html.replace('<div class="screen">', `<div class="screen"><div class="stack">${b}</div>`);
-  const keep = document.activeElement && document.activeElement.id === 'entry-text' ? { start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd } : null;
-  app.innerHTML = html;
-  if (keep) { const t = $('#entry-text'); if (t) { t.focus({ preventScroll: true }); try { t.setSelectionRange(keep.start, keep.end); } catch { /* not needed */ } } }
-  const active = ui.tab === 'categories' || ui.tab === 'owed' ? 'settings' : ui.tab;
-  for (const t of $('#tabbar').querySelectorAll('button[data-tabbtn]')) t.classList.toggle('on', t.dataset.tabbtn === active);
 }
 
-store.subscribe(() => { catIndex = null; if (!sheetState) render(); });
+// The highlight of a segmented switch slides from the old option to the new one.
+const segMemory = new Map();
+function slideSegs(root) {
+  for (const seg of root.querySelectorAll('.seg[data-seg]')) {
+    const i = +seg.dataset.i, prev = segMemory.get(seg.dataset.seg);
+    segMemory.set(seg.dataset.seg, i);
+    const ind = seg.querySelector('.seg-ind');
+    if (ind && prev !== undefined && prev !== i && !reduceMotion()) ind.animate([{ transform: `translateX(${prev * 100}%)` }, { transform: `translateX(${i * 100}%)` }], { duration: 260, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
+  }
+}
+
+function renderTab(tab) {
+  const sc = screenEl(tab);
+  if (!sc) return;
+  const screens = { dashboard: renderDashboard, insights: renderInsights, transactions: renderTransactions, settings: renderSettings };
+  let html = screens[tab]();
+  const b = banners();
+  if (b) html = html.replace('<div class="screen">', `<div class="screen"><div class="stack">${b}</div>`);
+  // entrance animations (bars filling, columns growing) play when a section or month opens, not on every small update
+  const enterKey = `${tab}|${A.keyStr(ui.month)}|${A.keyStr(ui.insightsMonth)}`;
+  if (sc._enterKey !== enterKey) { sc.dataset.enter = ''; clearTimeout(sc._enterT); sc._enterT = setTimeout(() => { delete sc.dataset.enter; }, 900); }
+  sc._enterKey = enterKey;
+  keepState(sc, () => { sc.innerHTML = html; });
+  stale.delete(tab);
+  bindTitle(sc);
+  if (tab === 'insights') bindSwipeTabs(sc, { index: ui.insightsPage, onIndex: (i) => { ui.insightsPage = i; } });
+  slideSegs(sc);
+}
+
+function render() {
+  if (!screenEl(ui.tab)) return;
+  for (const t of ROOT) stale.add(t);
+  if (stack && stack.depth) { keepState(stack.top().el, () => stack.refresh()); slideSegs(stack.top().el); }
+  else renderTab(ui.tab);
+  rollNumbers();
+}
+
+// Choose a section from the pill. Choosing the one you are on scrolls it back to the top.
+function selectTab(tab, { top = false } = {}) {
+  if (stack?.depth) stack.clear();
+  const sc = screenEl(tab);
+  if (tab === ui.tab) {
+    if (stale.has(tab)) renderTab(tab);
+    const scroller = tab === 'insights' ? sc.querySelector('.page[aria-labelledby="stab-' + ui.insightsPage + '"]') : sc;
+    scroller?.scrollTo({ top: 0, behavior: reduceMotion() || top ? 'instant' : 'smooth' });
+    return;
+  }
+  const old = screenEl(ui.tab);
+  ui.tab = tab;
+  if (stale.has(tab)) renderTab(tab);
+  if (top) sc.scrollTop = 0;
+  old.hidden = true; sc.hidden = false;
+  // sections sit side by side, so they swap with a short fade rather than travelling
+  if (!reduceMotion()) sc.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, easing: 'linear' });
+  pill.select(tab); pill.resetLatch();
+  rollNumbers();
+}
+
+// Activity, filtered: used by category rows, the calendar and the "see all" links.
+function showActivity(filter) {
+  ui.tx = { search: '', type: 'All', category: '', day: '', ...filter };
+  stale.add('transactions');
+  selectTab('transactions', { top: true });
+}
+
+// Screens that open on top of a section.
+function renderRoute(r) {
+  if (r.kind === 'categories') return renderCategories();
+  if (r.kind === 'owed') return renderOwed();
+  if (r.kind === 'report') return renderReport({ year: +r.key.slice(0, 4), month: +r.key.slice(5, 7) });
+  if (r.kind === 'year') return renderYear(r.year);
+  return SECTIONS[r.kind]();
+}
+function pushRoute(route, opener) {
+  stack.push(route, opener);
+  const el = stack.top().el;
+  bindTitle(el); slideSegs(el); rollNumbers();
+}
+
+store.subscribe(() => { catIndex = null; if (!sheetState) renderAnimated(); });
 
 function applyTheme() {
   const t = store.settings.theme;
   if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; else document.documentElement.removeAttribute('data-theme');
   const look = lookOf();
   if (look !== 'indigo') document.documentElement.dataset.look = look; else document.documentElement.removeAttribute('data-look');
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', look === 'gold' ? '#141416' : look === 'cobalt' ? '#F8FAFC' : look === 'obsidian' ? '#0B0E11' : '#171E4A');
-  // a light page needs dark clock and battery icons on an iPhone (read again the next time the app is opened)
-  document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.setAttribute('content', look === 'cobalt' ? 'default' : 'black-translucent');
+  // the browser bar takes the page colour; a light page needs dark clock and battery icons on an iPhone (read again the next time the app is opened)
+  const dark = look === 'gold' || look === 'obsidian' || (look !== 'cobalt' && (t === 'dark' || (t !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches)));
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', look === 'gold' ? '#121110' : look === 'obsidian' ? '#0E1114' : dark ? '#14121B' : look === 'cobalt' ? '#F2F5FA' : '#F5F3FA');
+  document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.setAttribute('content', dark ? 'black-translucent' : 'default');
 }
 
-function openFromHash() {
+// A link to a report (#report-2026-11) or a year (#year-2026) opens it on top of Insights.
+function routeFromHash() {
   let m = location.hash.match(/^#report-(\d{4})-(\d{2})$/);
-  if (m) { ui.report = `${m[1]}-${m[2]}`; ui.insightsMonth = { year: +m[1], month: +m[2] }; ui.tab = 'insights'; return true; }
+  if (m) { ui.insightsMonth = { year: +m[1], month: +m[2] }; return { kind: 'report', key: `${m[1]}-${m[2]}` }; }
   m = location.hash.match(/^#year-(\d{4})$/);
-  if (m) { ui.year = +m[1]; ui.tab = 'insights'; return true; }
-  return false;
+  if (m) return { kind: 'year', year: +m[1] };
+  return null;
+}
+
+// The + button: a tap adds an expense; holding it (or right-click, Shift+F10) grows the other ways to add out of it (N8).
+function openAddMenu({ focus = true } = {}) {
+  const fab = $('#fab');
+  return growMenu({ trigger: fab, label: 'Add', focus, width: 284, items: [
+    { id: 'expense', label: 'Expense', icon: icon('arrowOut') },
+    { id: 'income', label: 'Income', icon: icon('arrowIn') },
+    ...(store.accounts.length >= 2 ? [{ id: 'transfer', label: 'Move between accounts', icon: icon('swap') }] : []),
+    { id: 'owed', label: 'Someone owes me', icon: icon('people') },
+    { divider: true },
+    { id: 'statement', label: 'Add a bank statement', icon: icon('import') },
+  ], onSelect: (it) => {
+    lastTrigger = describe(fab);
+    if (it.id === 'expense') txForm();
+    else if (it.id === 'income') { txForm(); $('#sheet [data-action="f-type"][data-value="Income"]')?.click(); }
+    else if (it.id === 'transfer') transferForm();
+    else if (it.id === 'owed') owedForm();
+    else if (it.id === 'statement') openImport();
+  } });
 }
 
 function init() {
   if (!store.settings.lastBackupPrompt) store.state.settings.lastBackupPrompt = Date.now();
   const added = processRecurring();
   if (added) setTimeout(() => toast(`${added} recurring ${added === 1 ? 'transaction' : 'transactions'} added`), 600);
-  const tab = (t, i, l) => `<button data-action="go" data-tab="${t}" data-tabbtn="${t}">${icon(i)}<span>${l}</span></button>`;
-  $('#tabbar').innerHTML = tab('dashboard', 'home', 'Home') + tab('transactions', 'list', 'Activity')
-    + `<button class="plus" data-action="add" aria-label="Add transaction"><span>${icon('plus')}</span></button>`
-    + tab('insights', 'pie', 'Insights') + tab('settings', 'dots', 'More');
+  // the shell: four section screens, the floating pill, the + button and the stack of pushed screens
+  $('#app').innerHTML = ROOT.map((t) => `<section class="tab-screen" id="screen-${t}" data-screen="${t}" aria-label="${ROOT_LABEL[t]}" ${t === ui.tab ? '' : 'hidden'}></section>`).join('');
+  $('#tabbar').innerHTML = `<div class="pill-row"><span class="pill-ind" aria-hidden="true"></span>${[['dashboard', 'home'], ['transactions', 'activity'], ['insights', 'insights'], ['settings', 'more']].map(([t, ic]) => `<button type="button" class="pill-tab" data-action="go" data-tab="${t}" data-tabbtn="${t}">${tabIcon(ic)}<span class="pill-label">${ROOT_LABEL[t]}</span></button>`).join('')}</div>`;
+  const fab = $('#fab');
+  fab.innerHTML = `<span class="fab-ic">${icon('plus')}</span><span class="fab-label">Add transaction</span>`;
+  holdForShortcuts(fab, openAddMenu);
+  pill = new Pill($('#tabbar'));
+  pill.select(ui.tab, { instant: true });
+  stack = new Stack({
+    host: $('#stack'), root: $('#root'), render: renderRoute, rootTitle: () => ROOT_LABEL[ui.tab],
+    onChange: (depth, revealing) => {
+      if (revealing && stale.has(ui.tab)) renderTab(ui.tab);
+      const covered = depth > 0 && !window.matchMedia(WIDE).matches;
+      $('#tabbar').inert = covered; $('#fab').inert = covered;
+      document.body.classList.toggle('pushed', depth > 0);
+    },
+  });
+  // the pill minimizes while you read down a long screen, and comes back when you scroll up
+  $('#app').addEventListener('scroll', (e) => { const t = e.target; if (t.classList?.contains('pager') || !t.closest?.(`#screen-${ui.tab}`)) return; pill.feedScroll(t); }, { capture: true, passive: true });
+  bindSheetDrag($('#sheet'), { enabled: () => !window.matchMedia(WIDE).matches, onDismiss: (v) => { sheetThrow = v; const c = $('#sheet [data-action="sheet-cancel"]'); if (c) c.click(); else closeSheet(); } });
   applyTheme();
   initEntry({ toast, edit: (prefill) => txForm({ prefill }) });
   initImport({
@@ -1622,15 +2046,17 @@ function init() {
       catIndex = null;
       if (r.currency !== store.settings.currency || store.settings.showAll) { store.state.settings.showAll = false; store.setSetting('currency', r.currency); }
       ui.month = A.keyOf(r.to); ui.insightsMonth = A.keyOf(r.to); ui.pickedInitial = true;
-      ui.tx = { search: '', type: 'All', category: '', day: '' }; ui.tab = 'dashboard';
-      render(); window.scrollTo(0, 0);
+      ui.tx = { search: '', type: 'All', category: '', day: '' };
+      for (const t of ROOT) stale.add(t);
+      selectTab('dashboard', { top: true });
       const extra = r.duplicates ? ` ${r.duplicates} already here, skipped.` : '';
       toast(`Added ${r.count} ${r.count === 1 ? 'transaction' : 'transactions'}.${extra}`, { label: 'Undo', fn: () => { const n = store.undoImport(r.id); catIndex = null; ui.pickedInitial = false; toast(`Removed ${n} transactions`); } });
     },
   });
-  openFromHash();
-  render();
-  window.addEventListener('hashchange', () => { if (openFromHash()) render(); });
+  renderTab(ui.tab);
+  const fromLink = routeFromHash();
+  if (fromLink) { if (ui.tab !== 'insights') selectTab('insights'); pushRoute(fromLink); }
+  window.addEventListener('hashchange', () => { const r = routeFromHash(); if (r) pushRoute(r); });
   if (store.settings.pinHash) { ui.locked = true; showLock('unlock', 'Enter your PIN'); }
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') { const n = processRecurring(); if (n) toast(`${n} recurring added`); if (store.settings.pinHash && !ui.locked && pinMode === null) { if (Date.now() - (init.hidAt || 0) > 60000) { ui.locked = true; showLock('unlock', 'Enter your PIN'); } } }

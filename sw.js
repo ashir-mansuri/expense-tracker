@@ -1,8 +1,8 @@
 // Offline support: cache the app shell, serve it first, refresh in the background.
-const VERSION = 'et-v15';
+const VERSION = 'et-v17';
 const SHELL = [
-  './', './index.html', './app.css', './app.js', './store.js', './analytics.js', './charts.js', './icons.js', './categorize.js', './quick.js', './entry.js', './owed.js', './importui.js', './statement.js', './reader.js', './sheets.js', './rates.js', './receipts.js', './xlsx.js', './schema.js', './vault.js', './prepaint.js',
-  './display-500.woff', './display-700.woff', './inter-400.woff', './inter-500.woff', './inter-600.woff', './inter-700.woff', './jetbrains-mono-400.woff', './jetbrains-mono-700.woff',
+  './', './index.html', './app.css', './app.js', './store.js', './analytics.js', './charts.js', './icons.js', './categorize.js', './quick.js', './entry.js', './owed.js', './importui.js', './statement.js', './reader.js', './sheets.js', './rates.js', './receipts.js', './xlsx.js', './schema.js', './vault.js', './prepaint.js', './catstyle.js', './motion.js', './nav.js',
+  './nunito-latin.woff2', './nunito-latin-ext.woff2',
   './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png',
 ];
  
