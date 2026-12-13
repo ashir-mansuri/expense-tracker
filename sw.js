@@ -2,7 +2,7 @@
 const VERSION = 'et-v17';
 const SHELL = [
   './', './index.html', './app.css', './app.js', './store.js', './analytics.js', './charts.js', './icons.js', './categorize.js', './quick.js', './entry.js', './owed.js', './importui.js', './statement.js', './reader.js', './sheets.js', './rates.js', './receipts.js', './xlsx.js', './schema.js', './vault.js', './prepaint.js', './catstyle.js', './motion.js', './nav.js',
-  './nunito-latin.woff2', './nunito-latin-ext.woff2',
+  './geist-latin.woff2', './geist-latin-ext.woff2',
   './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png',
 ];
  

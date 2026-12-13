@@ -6,9 +6,8 @@ try {
   else s = (JSON.parse(localStorage.getItem('expense-tracker.v1') || '{}').settings) || {};
   var r = document.documentElement;
   if (s.look === 'gold' || s.look === 'cobalt' || s.look === 'obsidian') r.dataset.look = s.look;
-  if (s.look !== 'cobalt' && s.look !== 'obsidian' && (s.theme === 'light' || s.theme === 'dark')) r.dataset.theme = s.theme;
-  // the browser bar takes the page colour; a dark page gets light clock and battery icons on an iPhone
-  var dark = s.look === 'gold' || s.look === 'obsidian' || (s.look !== 'cobalt' && (s.theme === 'dark' || (s.theme !== 'light' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches)));
-  document.querySelector('meta[name="theme-color"]').content = s.look === 'gold' ? '#121110' : s.look === 'obsidian' ? '#0E1114' : dark ? '#14121B' : s.look === 'cobalt' ? '#F2F5FA' : '#F5F3FA';
+  // every look is dark except Daylight; the browser bar takes the page colour, and a dark page gets light clock and battery icons on an iPhone
+  var dark = s.look !== 'cobalt';
+  document.querySelector('meta[name="theme-color"]').content = s.look === 'gold' ? '#0E0D0A' : s.look === 'obsidian' ? '#090D0C' : s.look === 'cobalt' ? '#F2F3F6' : '#0B0C0F';
   var sb = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]'); if (sb) sb.content = dark ? 'black-translucent' : 'default';
 } catch (e) {}

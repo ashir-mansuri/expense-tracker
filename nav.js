@@ -568,3 +568,23 @@ export function bindSheetDrag(sheet, { enabled, onDismiss }) {
     back = spring(y, h + 24, { ...SPRING.sheet, velocity: Math.max(velocity, 600), restDelta: 4, onUpdate: (val) => { sheet.style.transform = `translate3d(0,${val.toFixed(1)}px,0)`; }, onComplete: done });
   };
 }
+
+// ---------- a sideways row of cards (Home's wallet)
+// The row itself is native scroll snap; the dots follow the scroll position directly (no easing), so they are always
+// where the cards are, including mid-swipe. The last dot lights when the row reaches its end.
+export function bindCarousel(track, dots) {
+  if (!track || !dots) return;
+  const ds = [...dots.children];
+  let raf = 0;
+  const update = () => {
+    raf = 0;
+    const first = track.children[0];
+    if (!first) return;
+    const w = first.getBoundingClientRect().width + (parseFloat(getComputedStyle(track).columnGap) || 0);
+    const end = track.scrollLeft >= track.scrollWidth - track.clientWidth - 2;
+    const i = end ? ds.length - 1 : Math.round(track.scrollLeft / w);
+    ds.forEach((d, k) => d.classList.toggle('on', k === Math.min(i, ds.length - 1)));
+  };
+  track.addEventListener('scroll', () => { if (!raf) raf = requestAnimationFrame(update); }, { passive: true });
+  update();
+}

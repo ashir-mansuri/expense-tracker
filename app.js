@@ -11,7 +11,7 @@ import { initEntry, entryHTML } from './entry.js';
 import { sealText, openText, looksEncrypted, available as vaultAvailable } from './vault.js';
 import { groupPeople, totalsByCurrency, repayPlan, suggestRepayments, reminderText, leftOf, paidOf, personKey } from './owed.js';
 import { catColor, catIcon, catStyle } from './catstyle.js';
-import { Pill, Stack, tabIcon, bindTitle, growMenu, holdForShortcuts, bindSwipeTabs, bindSheetDrag } from './nav.js';
+import { Pill, Stack, tabIcon, bindTitle, growMenu, holdForShortcuts, bindSwipeTabs, bindSheetDrag, bindCarousel } from './nav.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -145,7 +145,7 @@ function askPassword({ title, message, confirmText = 'Continue', again = false, 
 }
 
 // Anything that opens a sheet, a dialog or the import screen first clears an old message, so "Undo" never sits on top of its buttons.
-const OPENERS = new Set(['add', 'edit', 'import-open', 'import-backup', 'export-backup', 'export-csv', 'export-xlsx', 'erase', 'add-owed', 'edit-owed', 'repay-open', 'add-goal', 'edit-goal', 'add-account', 'edit-account', 'add-category', 'edit-category', 'add-transfer', 'view-transfer', 'make-rule', 'toggle-pin', 'toggle-encrypt']);
+const OPENERS = new Set(['add', 'add-income', 'edit', 'import-open', 'import-backup', 'export-backup', 'export-csv', 'export-xlsx', 'erase', 'add-owed', 'edit-owed', 'repay-open', 'add-goal', 'edit-goal', 'add-account', 'edit-account', 'add-category', 'edit-category', 'add-transfer', 'view-transfer', 'make-rule', 'toggle-pin', 'toggle-encrypt']);
 function hideToast() { clearTimeout(toast.t); toast.fn = null; $('#toast').classList.remove('show'); }
 
 function toast(text, action = null) {
@@ -190,13 +190,10 @@ function monthNav(key, scope) {
 const onIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const LOOKS = ['indigo', 'gold', 'cobalt', 'obsidian'];
 const lookOf = () => (LOOKS.includes(store.settings.look) ? store.settings.look : 'indigo');
-// the two newer looks keep their "Exp Tracker" title (every look now has the Total balance card)
-const isPremium = () => lookOf() === 'cobalt' || lookOf() === 'obsidian';
 
 // The top of a section: a bar that stays put, and a large title that scrolls with the page and lands in the bar as it
 // leaves (nav.js bindTitle). Only the large title is a heading for screen readers; the bar's copy is decorative.
 function mast(title, { left = '', actions = '', nav = '', hero = '', swipe = false, large = true } = {}) {
-  if (isPremium() && title === 'Expenses') title = 'Exp Tracker';
   const below = nav || hero ? `<div class="mast-body ${swipe ? ui.slide : ''}" ${swipe ? 'data-swipe="month"' : ''}>${nav}${hero}</div>` : '';
   return `<header class="topbar"><div class="plate" aria-hidden="true"></div><div class="bar-lead">${left}</div>${large ? `<span class="bar-title" aria-hidden="true">${esc(title)}</span>` : `<h1 class="bar-title static">${esc(title)}</h1>`}<div class="bar-trail">${actions}</div></header>${large ? `<h1 class="large-title">${esc(title)}</h1>` : ''}${below}`;
 }
@@ -286,52 +283,81 @@ function goalsCard() {
   return `<section class="card"><div class="card-head"><h2>Savings goals</h2><button class="link-btn" style="width:auto" data-action="add-goal">Add</button></div>${rows}</section>`;
 }
 
-function accountsCard() {
-  if (!store.accounts.length) return '';
-  const rows = store.accounts.map((a) => { const bal = store.accountBalance(a.id); return `<button class="line-item" data-action="edit-account" data-id="${a.id}"><span class="ic-wrap neutral">${icon('card')}</span><div class="txt"><div class="t">${esc(a.name)}</div><div class="s">${esc(a.currency)}</div></div><span class="amt num ${bal < 0 ? 'warn' : ''}">${money(bal, a.currency)}</span></button>`; }).join('');
-  return `<section class="card"><div class="card-head"><h2>Accounts</h2><button class="link-btn" style="width:auto" data-action="add-transfer" ${store.accounts.length < 2 ? 'disabled' : ''}>Transfer</button></div>${rows}</section>`;
+// Bar heights for a small daily chart. One very large day (rent, a salary) would flatten every other day, so when the
+// biggest day is far above the rest, the scale follows the second biggest and that one bar is drawn cut (with a notch).
+function barScale(values) {
+  const sorted = values.filter((v) => v > 0).sort((a, b) => b - a);
+  const top = sorted[0] || 0, second = sorted[1] || 0;
+  const ref = second > 0 && top > 2.5 * second ? second * 1.3 : top;
+  return (v) => (ref > 0 ? { h: Math.max(v > 0 ? 8 : 0, Math.min(100, Math.round((v / ref) * 100))), cut: v > ref } : { h: 0, cut: false });
 }
 
-// ---------- Home
-// Total balance (this month's income minus its spending) is the headline when the month has income; otherwise it is Total spent,
-// as before. Underneath: income, expenses and what is left of the month's budgets, then the month as one bar of categories.
-function heroHTML(s, budgets = []) {
-  const slices = A.slices(s.expenseByCategory);
-  const total = slices.reduce((a, x) => a + x.total, 0);
-  const colorOf = (sl) => (sl.slot === null ? C.OTHER : catColor(sl.name));
-  const segs = total > 0 ? slices.map((sl) => (sl.slot === null
-    ? `<span class="mseg" style="flex:${sl.total.toFixed(2)} 1 0;background:${colorOf(sl)}" title="Other categories"></span>`
-    : `<button class="mseg" data-action="show-category" data-category="${esc(sl.name)}" style="flex:${sl.total.toFixed(2)} 1 0;background:${colorOf(sl)}" aria-label="${esc(sl.name)}"></button>`)).join('') : '';
-  const legend = slices.slice(0, 4).map((sl) => `<${sl.slot === null ? 'span' : 'button data-action="show-category" data-category="' + esc(sl.name) + '"'} class="lg"><span class="dot" style="background:${colorOf(sl)}"></span>${esc(sl.name)} <b class="num">${A.fmtPct(sl.total / total)}</b></${sl.slot === null ? 'span' : 'button'}>`).join('');
-  const bar = `${total > 0 ? `<div class="monthbar" role="group" aria-label="Spending by category">${segs}</div>` : ''}${legend ? `<div class="monthbar-legend">${legend}</div>` : ''}`;
-
+// ---------- Home: a wallet of cards, then the month
+// The first card is the month: what is left of its income, or what was spent when there was no income. Each account
+// follows as a card of its own colour, and the last one adds an account. The row scrolls sideways and rests on one card
+// at a time (scroll snap); the dots follow the scroll position.
+const CARD_TONES = ['emerald', 'ocean', 'sunset', 'rose', 'slate'];
+function walletHTML(s, rate) {
   const balanceMode = s.count > 0 && s.income > 0;
   const value = balanceMode ? s.balance : s.expense;
   const figure = value < 0 ? `−${moneyHTML(-value)}` : moneyHTML(value);
-  const sub = balanceMode ? `<span>Income minus spending in ${esc(A.keyTitle(ui.month))}</span>`
-    : s.count === 0 ? '<span>Nothing recorded this month</span>' : '<span>No income recorded</span>';
+  const foot = balanceMode ? `${A.fmtPct(rate)} of income kept` : s.count === 0 ? 'Nothing recorded yet' : 'No income recorded';
+  const cards = [`<div class="wcard tone-sig" role="group" aria-roledescription="card" aria-label="${esc(A.keyTitle(ui.month))}">
+      <div class="wc-top"><span>${esc(A.keyTitle(ui.month))}</span><span class="wc-mark" aria-hidden="true">${icon('sparkles')}</span></div>
+      <div class="wc-label">${balanceMode ? 'Left over this month' : 'Spent this month'}</div>
+      <div class="wc-amt num" data-roll="${value.toFixed(2)}"><span class="sr">${esc(value < 0 ? '−' + money(-value) : money(value))}</span><span class="roll" aria-hidden="true">${figure}</span></div>
+      <div class="wc-foot"><span>${esc(foot)}</span><span>${esc(cur())}</span></div></div>`];
+  store.accounts.forEach((acc, i) => {
+    const bal = store.accountBalance(acc.id);
+    cards.push(`<button class="wcard tone-${CARD_TONES[i % CARD_TONES.length]}" data-action="edit-account" data-id="${acc.id}" aria-label="${esc(acc.name)}, balance ${esc((bal < 0 ? '−' : '') + money(Math.abs(bal), acc.currency))}">
+      <div class="wc-top"><span>${esc(acc.name)}</span><span class="wc-mark" aria-hidden="true">${icon('card')}</span></div>
+      <div class="wc-label">Balance</div><div class="wc-amt num">${bal < 0 ? '−' : ''}${moneyHTML(Math.abs(bal), acc.currency)}</div>
+      <div class="wc-foot"><span>Account</span><span>${esc(acc.currency)}</span></div></button>`);
+  });
+  cards.push(`<button class="wcard add" data-action="add-account">${icon('plus')}<span>${store.accounts.length ? 'Add account' : 'Add your accounts'}</span></button>`);
+  const dots = `<div class="wdots" aria-hidden="true">${cards.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>`;
+  return `<section class="wallet" aria-label="Your cards"><div class="wcards" data-keep-scroll="wallet">${cards.join('')}</div>${dots}</section>`;
+}
 
-  // remaining budget: the same totals the Budgets card shows (spent of limit), so the two always agree
-  let budgetCard;
+// The four ways to add, always in reach under the cards (the + button does the same, and holding it shows them too).
+function quickActions() {
+  const acts = [['add', 'plus', 'Expense', 'primary'], ['add-income', 'arrowIn', 'Income'],
+    store.accounts.length >= 2 ? ['add-transfer', 'swap', 'Move'] : ['add-owed', 'people', 'Owes me'], ['import-open', 'import', 'Statement']];
+  return `<div class="qacts" role="group" aria-label="Add">${acts.map(([act, ic, label, cls = '']) => `<button class="qact ${cls}" data-action="${act}"><span class="qa-ic">${icon(ic)}</span><span class="qa-l">${label}</span></button>`).join('')}</div>`;
+}
+
+// Money in and money out as two boxes, each with its days as small bars, and the month's budgets underneath.
+function monthDuoHTML(items, s, budgets) {
+  const ks = A.keyStr(ui.month), n = A.dailyTotals(items, ui.month).length;
+  const inn = new Array(n).fill(0), out = new Array(n).fill(0);
+  for (const t of items) if (t.date.startsWith(ks)) (t.type === 'Income' ? inn : out)[+t.date.slice(8, 10) - 1] += t.amount;
+  const upTo = A.keyEq(ui.month, A.currentKey()) ? new Date().getDate() : n;
+  const spark = (arr) => {
+    const a = arr.slice(0, upTo), scale = barScale(a);
+    return `<span class="spark" aria-hidden="true">${a.some((v) => v > 0) ? a.map((v, i) => { const b = scale(v); return `<i class="${i === a.length - 1 ? 'now' : ''} ${b.cut ? 'cut' : ''}" style="height:${Math.max(8, b.h)}%"></i>`; }).join('') : ''}</span>`;
+  };
+  const box = (kind, label, value, ic, act, arr) => `<button class="box ${kind}" data-action="${act}"><span class="bx-top"><span class="bx-ic">${icon(ic)}</span>${label}</span>
+    <span class="bx-val num" data-roll="${value.toFixed(2)}"><span class="sr">${esc(money(value))}</span><span class="roll" aria-hidden="true">${moneyHTML(value)}</span></span>${spark(arr)}</button>`;
+  let budget;
   if (budgets.length) {
-    const spent = budgets.reduce((a, b) => a + b.spent, 0), limit = budgets.reduce((a, b) => a + b.limit, 0);
+    const spent = budgets.reduce((x, b) => x + b.spent, 0), limit = budgets.reduce((x, b) => x + b.limit, 0);
     const ratio = limit > 0 ? spent / limit : 0, left = limit - spent;
     const state = ratio >= 1 ? 'over' : ratio >= 0.8 ? 'near' : 'ok';
-    budgetCard = `<div class="sum budget ${state}"><div class="sum-top"><span class="sum-ic">${icon('gauge')}</span>Remaining budget</div>
-      <div class="sum-val num">${left >= 0 ? moneyHTML(left) : moneyHTML(-left)}${left < 0 ? ' <span class="sum-tag">over</span>' : ''}</div>
-      ${C.bar(ratio, { fill: state === 'over' ? 'warn' : state === 'near' ? 'near' : 'gold', height: 6 })}<div class="sum-sub num">${A.fmtPct(ratio)} of ${money(limit)} used</div></div>`;
+    budget = `<button class="box wide budget ${state}" data-action="go" data-tab="categories"><span class="bx-top"><span class="bx-ic">${icon('gauge')}</span>Budgets<span class="bx-meta num">${A.fmtPct(ratio)} used</span></span>
+      <span class="bx-val num">${moneyHTML(Math.abs(left))} <small>${left >= 0 ? 'left' : 'over'} of ${money(limit)}</small></span>${C.bar(ratio, { fill: state === 'over' ? 'warn' : state === 'near' ? 'near' : 'gold', height: 6 })}</button>`;
   } else {
-    budgetCard = `<button class="sum budget none" data-action="go" data-tab="categories"><div class="sum-top"><span class="sum-ic">${icon('gauge')}</span>Remaining budget</div>
-      <div class="sum-val muted">No budgets yet</div><div class="sum-sub accent">Set a monthly budget ${icon('chevR', 'ic-sm')}</div></button>`;
+    budget = `<button class="box wide budget none" data-action="go" data-tab="categories"><span class="bx-top"><span class="bx-ic">${icon('gauge')}</span>Budgets</span><span class="bx-none">Set a monthly budget ${icon('chevR', 'ic-sm')}</span></button>`;
   }
-  return `<section class="hero" aria-label="This month">
-    <div class="hero-card"><div class="hero-label">${balanceMode ? 'Total balance' : 'Total spent'}</div>
-      <div class="hero-figure num ${value < 0 ? 'neg' : ''}" data-roll="${value.toFixed(2)}"><span class="sr">${esc(value < 0 ? '−' + money(-value) : money(value))}</span><span class="roll" aria-hidden="true">${figure}</span></div><div class="hero-sub">${sub}</div>${bar}</div>
-    <div class="sum-cards">
-      <div class="sum in"><div class="sum-top"><span class="sum-ic">${icon('arrowIn')}</span>Income</div><div class="sum-val num" data-roll="${s.income.toFixed(2)}"><span class="sr">${esc(money(s.income))}</span><span class="roll" aria-hidden="true">${moneyHTML(s.income)}</span></div><div class="sum-sub">${s.incomeByCategory.length} ${s.incomeByCategory.length === 1 ? 'source' : 'sources'}</div></div>
-      <div class="sum out"><div class="sum-top"><span class="sum-ic">${icon('arrowOut')}</span>Expenses</div><div class="sum-val num" data-roll="${s.expense.toFixed(2)}"><span class="sr">${esc(money(s.expense))}</span><span class="roll" aria-hidden="true">${moneyHTML(s.expense)}</span></div><div class="sum-sub">${s.expenseByCategory.length} ${s.expenseByCategory.length === 1 ? 'category' : 'categories'}</div></div>
-      ${budgetCard}
-    </div></section>`;
+  return `<section class="block month-block" aria-label="Money in and out"><div class="sec-head"><h2>${esc(A.keyTitle(ui.month))}</h2><span class="meta num">${s.count} ${s.count === 1 ? 'transaction' : 'transactions'}</span></div>
+    <div class="duo">${box('in', 'Money in', s.income, 'arrowIn', 'show-income-all', inn)}${box('out', 'Money out', s.expense, 'arrowOut', 'show-category-all', out)}${budget}</div></section>`;
+}
+
+// The month's latest five, newest first.
+function recentHTML(items) {
+  const ks = A.keyStr(ui.month);
+  const list = items.filter((t) => t.date.startsWith(ks)).sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')) || b.createdAt - a.createdAt).slice(0, 5);
+  if (!list.length) return '';
+  return `<section class="block recent-block"><div class="sec-head"><h2>${A.keyEq(ui.month, A.currentKey()) ? 'Recent' : 'Latest in ' + esc(A.keyTitle(ui.month))}</h2><button class="sec-link" data-action="go" data-tab="transactions">See all</button></div><div class="rows plain">${list.map(txRow).join('')}</div></section>`;
 }
 
 // Spending through the month as a running total, next to last month and the month's budget.
@@ -394,9 +420,11 @@ function renderDashboard() {
   const slot = (n, html) => (html ? `<div class="slot" style="order:${n}">${html}</div>` : '');
   const main = slot(7, body) + slot(8, s.count ? monthTrendCard(items, ui.month, ins.budgets) : '');
   const side = slot(1, entryHTML()) + slot(2, alertsCard(ins.alerts)) + slot(3, teaser) + slot(4, owedTeaser()) + slot(6, quickHTML)
-    + slot(9, budgets) + slot(10, billsCard()) + slot(11, goalsCard()) + slot(12, accountsCard());
-  return mast('Expenses', { actions: importBtn() + currencyBtn(), nav: monthNav(ui.month, 'dash'), hero: heroHTML(s, ins.budgets), swipe: true })
-    + `<div class="screen"><div class="stack dash ${ui.slide}"><div class="dash-main">${main}</div><div class="dash-side">${side}</div>${slot(14, otherNote)}</div></div>`;
+    + slot(9, budgets) + slot(10, billsCard()) + slot(11, goalsCard());
+  // accounts are cards in the wallet now, so the old Accounts card is gone from Home
+  const top = walletHTML(s, ins.savingsRate) + quickActions() + (store.transactions.length ? monthDuoHTML(items, s, ins.budgets) + recentHTML(items) : '');
+  return mast('Expenses', { actions: importBtn() + currencyBtn(), nav: monthNav(ui.month, 'dash'), swipe: true })
+    + `<div class="screen"><div class="home-top ${ui.slide}">${top}</div><div class="stack dash ${ui.slide}"><div class="dash-main">${main}</div><div class="dash-side">${side}</div>${slot(14, otherNote)}</div></div>`;
 }
 
 // ---------- Insights
@@ -526,9 +554,34 @@ function renderTransactions() {
       return `<div class="day"><div class="section-title"><span>${esc(A.fmtDayFull(d))}</span><span class="num">${signed(net)}</span></div><div class="rows">${rows.map((t) => (t.transfer ? transferRow(t) : txRow(t))).join('')}</div></div>`;
     }).join('');
   }
-  return mast('Activity', { actions: importBtn() + currencyBtn() }) + `<div class="screen">${seg}${tools}${filters ? `<div class="fchips">${filters}</div>` : ''}${summary}<div class="list">${list}</div></div>`;
+  return mast('Activity', { actions: importBtn() + currencyBtn() }) + `<div class="screen">${seg}${dayBars(items)}${tools}${filters ? `<div class="fchips">${filters}</div>` : ''}${summary}<div class="list">${list}</div></div>`;
 }
 
+// What was spent each day of the month on Home's month; tapping a day shows only that day (tap it again to see all).
+function dayBars(items) {
+  const key = ui.month, days = A.dailyTotals(items, key), total = days.reduce((x, d) => x + d.total, 0);
+  if (!total) return '';
+  const scale = barScale(days.map((d) => d.total)), ks = A.keyStr(key);
+  const bars = days.map((d) => {
+    const iso = `${ks}-${String(d.day).padStart(2, '0')}`, on = ui.tx.day === iso, b = scale(d.total);
+    return d.total > 0 ? `<button class="dbar ${on ? 'on' : ''} ${b.cut ? 'cut' : ''}" data-action="tx-day" data-day="${iso}" style="--h:${b.h}%" aria-pressed="${on}" aria-label="${esc(A.fmtDay(iso))}: ${esc(money(d.total))}"></button>` : '<span class="dbar zero" aria-hidden="true"></span>';
+  }).join('');
+  return `<section class="card daybars-card"><div class="card-head"><h2>Spent in ${esc(A.keyTitle(key))}</h2><span class="meta strong num">${money(total)}</span></div>
+    <div class="daybars" role="group" aria-label="Spending per day; choose a day to see only that day">${bars}</div><div class="daybars-axis" aria-hidden="true"><span>1</span><span>${Math.ceil(days.length / 2)}</span><span>${days.length}</span></div></section>`;
+}
+
+// "UPI-SWIGGY-…" and similar statement prefixes are skipped, so the initial is the merchant's.
+const PREFIX = /^(?:upi|neft|imps|rtgs|pos|atm|ach|nach|ecs|bil|mb|ib|inb|by|to|from)\b[\s\-/:.]*/i;
+function initialOf(desc) {
+  let d = String(desc || '').trim();
+  for (let i = 0; i < 3 && PREFIX.test(d); i++) d = d.replace(PREFIX, '');
+  const m = d.match(/[\p{L}\p{N}]/u);
+  return m ? m[0].toUpperCase() : '';
+}
+function avatarHTML(t) {
+  const ini = initialOf(t.desc);
+  return ini ? `<span class="av" style="${catStyle(t.category)}" aria-hidden="true">${esc(ini)}</span>` : catBadge(t.category);
+}
 function txRow(t) {
   const income = t.type === 'Income';
   const bits = [t.category];
@@ -536,7 +589,7 @@ function txRow(t) {
   if (t.group) bits.push('split');
   if (t.origCurrency) bits.push(money(t.origAmount, t.origCurrency));
   const tags = (t.tags || []).map((x) => `<span class="tagchip">#${esc(x)}</span>`).join('');
-  return `<button class="row tx" data-action="edit" data-id="${t.id}">${catBadge(t.category)}
+  return `<button class="row tx" data-action="edit" data-id="${t.id}">${avatarHTML(t)}
     <div class="txt"><div class="t">${esc(t.desc || t.category)}${t.receipt ? ` <span class="muted" title="Has a receipt photo">${icon('camera', 'ic-sm')}</span>` : ''}</div><div class="s">${esc(bits.join(' · '))}${tags ? ' ' + tags : ''}</div></div>
     <span class="amt num ${income ? 'income' : 'expense'}">${income ? '+' : '−'}${money(t.amount, t.currency)}</span></button>`;
 }
@@ -784,10 +837,9 @@ const SECTIONS = {
     </div><p class="footer-note">${reportScheduleText()}</p></div>` };
   },
   appearance() {
-    const st = store.settings, theme = st.theme || 'auto', look = lookOf();
+    const st = store.settings, look = lookOf();
     return { title: 'Appearance and security', body: `<div class="screen"><div class="rows">
-      <label class="row setting"><span class="row-ic">${icon('palette')}</span><span class="grow">Colours</span><select data-action="set-look"><option value="indigo" ${look === 'indigo' ? 'selected' : ''}>Soft indigo</option><option value="cobalt" ${look === 'cobalt' ? 'selected' : ''}>Alabaster & Cobalt</option><option value="obsidian" ${look === 'obsidian' ? 'selected' : ''}>Obsidian & Emerald</option><option value="gold" ${look === 'gold' ? 'selected' : ''}>Black and gold (classic)</option></select></label>
-      ${look !== 'indigo' ? '' : `<label class="row setting"><span class="row-ic">${icon('sparkles')}</span><span class="grow">Appearance</span><select data-action="set-theme"><option value="auto" ${theme === 'auto' ? 'selected' : ''}>Match my phone</option><option value="light" ${theme === 'light' ? 'selected' : ''}>Light</option><option value="dark" ${theme === 'dark' ? 'selected' : ''}>Dark</option></select></label>`}
+      <label class="row setting"><span class="row-ic">${icon('palette')}</span><span class="grow">Colours</span><select data-action="set-look"><option value="indigo" ${look === 'indigo' ? 'selected' : ''}>Midnight</option><option value="obsidian" ${look === 'obsidian' ? 'selected' : ''}>Emerald night</option><option value="gold" ${look === 'gold' ? 'selected' : ''}>Gold night</option><option value="cobalt" ${look === 'cobalt' ? 'selected' : ''}>Daylight (light)</option></select></label>
       <label class="row setting"><span class="row-ic">${icon('lock')}</span><span class="grow">Require a PIN to open</span><input type="checkbox" data-action="toggle-pin" ${st.pinHash ? 'checked' : ''}></label>
       ${vaultAvailable() ? `<label class="row setting"><span class="row-ic">${icon('shield')}</span><span class="grow">Lock saved data with a passphrase</span><input type="checkbox" data-action="toggle-encrypt" ${store.encrypted ? 'checked' : ''}></label>` : ''}</div>
       <p class="footer-note">The PIN is a screen lock: a 4–6 digit code asked when the app opens, and it cannot be recovered if forgotten. The passphrase goes further: it scrambles the data stored on this phone, receipt photos included, and you type it each time you open the app. If you forget it, nobody can get your data back, so keep a backup.</p></div></div>` };
@@ -1464,6 +1516,8 @@ document.addEventListener('click', async (e) => {
     render(); setTimeout(() => { ui.slide = ''; }, 400);
   }
   else if (a === 'add') txForm();
+  else if (a === 'add-income') { txForm(); $('#sheet [data-action="f-type"][data-value="Income"]')?.click(); }
+  else if (a === 'tx-day') { ui.tx.day = ui.tx.day === btn.dataset.day ? '' : btn.dataset.day; render(); }
   else if (a === 'quick-add') { const t = store.transactions.find((x) => x.id === btn.dataset.id); if (t) txForm({ prefill: t }); }
   else if (a === 'edit') { const t = store.transactions.find((x) => x.id === btn.dataset.id); if (t) txForm({ tx: t }); }
   else if (a === 'show-category') showActivity({ category: btn.dataset.category });
@@ -1883,9 +1937,9 @@ function keepState(container, paint) {
   const a = document.activeElement;
   const focus = a && container.contains(a) && a !== container ? (a.id ? `#${CSS.escape(a.id)}` : describe(a).sel) : null;
   const sel = a && a.id === 'entry-text' ? { start: a.selectionStart, end: a.selectionEnd } : null;
-  const scrolls = new Map([...container.querySelectorAll('[data-keep-scroll]')].map((el) => [el.dataset.keepScroll, el.scrollTop]));
+  const scrolls = new Map([...container.querySelectorAll('[data-keep-scroll]')].map((el) => [el.dataset.keepScroll, [el.scrollTop, el.scrollLeft]]));
   paint();
-  for (const el of container.querySelectorAll('[data-keep-scroll]')) if (scrolls.has(el.dataset.keepScroll)) el.scrollTop = scrolls.get(el.dataset.keepScroll);
+  for (const el of container.querySelectorAll('[data-keep-scroll]')) if (scrolls.has(el.dataset.keepScroll)) [el.scrollTop, el.scrollLeft] = scrolls.get(el.dataset.keepScroll);
   if (focus) {
     const el = container.querySelector(focus);
     if (el) { el.focus({ preventScroll: true }); if (sel) try { el.setSelectionRange(sel.start, sel.end); } catch { /* not a text field */ } }
@@ -1918,6 +1972,7 @@ function renderTab(tab) {
   stale.delete(tab);
   bindTitle(sc);
   if (tab === 'insights') bindSwipeTabs(sc, { index: ui.insightsPage, onIndex: (i) => { ui.insightsPage = i; } });
+  if (tab === 'dashboard') bindCarousel(sc.querySelector('.wcards'), sc.querySelector('.wdots'));
   slideSegs(sc);
 }
 
@@ -1974,13 +2029,13 @@ function pushRoute(route, opener) {
 store.subscribe(() => { catIndex = null; if (!sheetState) renderAnimated(); });
 
 function applyTheme() {
-  const t = store.settings.theme;
-  if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; else document.documentElement.removeAttribute('data-theme');
+  // Every look is dark except Daylight. (The old light / dark choice is kept in the data but no longer needed.)
+  document.documentElement.removeAttribute('data-theme');
   const look = lookOf();
   if (look !== 'indigo') document.documentElement.dataset.look = look; else document.documentElement.removeAttribute('data-look');
   // the browser bar takes the page colour; a light page needs dark clock and battery icons on an iPhone (read again the next time the app is opened)
-  const dark = look === 'gold' || look === 'obsidian' || (look !== 'cobalt' && (t === 'dark' || (t !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches)));
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', look === 'gold' ? '#121110' : look === 'obsidian' ? '#0E1114' : dark ? '#14121B' : look === 'cobalt' ? '#F2F5FA' : '#F5F3FA');
+  const dark = look !== 'cobalt';
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', look === 'gold' ? '#0E0D0A' : look === 'obsidian' ? '#090D0C' : look === 'cobalt' ? '#F2F3F6' : '#0B0C0F');
   document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.setAttribute('content', dark ? 'black-translucent' : 'default');
 }
 
@@ -2035,7 +2090,7 @@ function init() {
     },
   });
   // the pill minimizes while you read down a long screen, and comes back when you scroll up
-  $('#app').addEventListener('scroll', (e) => { const t = e.target; if (t.classList?.contains('pager') || !t.closest?.(`#screen-${ui.tab}`)) return; pill.feedScroll(t); }, { capture: true, passive: true });
+  $('#app').addEventListener('scroll', (e) => { const t = e.target; if (!t.matches?.('.tab-screen, .page') || !t.closest?.(`#screen-${ui.tab}`)) return; pill.feedScroll(t); }, { capture: true, passive: true });
   bindSheetDrag($('#sheet'), { enabled: () => !window.matchMedia(WIDE).matches, onDismiss: (v) => { sheetThrow = v; const c = $('#sheet [data-action="sheet-cancel"]'); if (c) c.click(); else closeSheet(); } });
   applyTheme();
   initEntry({ toast, edit: (prefill) => txForm({ prefill }) });

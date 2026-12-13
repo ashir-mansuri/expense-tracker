@@ -5,9 +5,9 @@ Everything stays on your phone. Nothing is sent anywhere, except a request for e
 
 Open it here: https://ashir-mansuri.github.io/expense-tracker/
 
-![Home, Activity, Insights and More in the Soft indigo look](readme-screens.png)
+![Home, Activity, Insights and More in the Midnight look](readme-screens.png)
 
-*Home, Activity, Insights and More in the Soft indigo look. All amounts in the pictures are made-up examples.*
+*Home, Activity, Insights and More in the Midnight look. All amounts in the pictures are made-up examples.*
 
 ## Contents
 1. [Install it on an Android phone](#install-it-on-an-android-phone)
@@ -56,7 +56,7 @@ Good to know on Android
 Good to know on iPhone
 - An iPhone home-screen app keeps its **own separate storage**, apart from Safari. Anything you entered while using the site inside Safari does not appear in the home-screen app. To bring it over, save a backup in Safari and restore it in the home-screen app (see Backups).
 - Save backups to **Files** or **iCloud Drive**.
-- When the app is light (Soft indigo in light mode, or Alabaster & Cobalt), the clock and battery text on the iPhone are dark; when it is dark they are light. A change shows the next time you close and reopen the app.
+- When the app is light (Daylight), the clock and battery text on the iPhone are dark; in the dark looks they are light. A change shows the next time you close and reopen the app.
 
 ## Your first five minutes
 
@@ -74,6 +74,7 @@ Good to know on iPhone
 
 Version 4 rebuilt how you move through the app. Nothing about your data changed.
 
+- **Cards on Home** scroll sideways and rest one at a time; the dots under them show where you are.
 - **Four sections in a floating bar** at the bottom: **Home**, **Activity**, **Insights** and **More**. The icon of the section you are in fills in. Tap the section you are already in to jump back to the top. While you scroll down a long list the bar shrinks out of the way; scroll up a little and it comes back.
 - **The round + button** on the right adds an expense. **Touch and hold it** for the other ways to add: *Income*, *Move between accounts*, *Someone owes me* and *Add a bank statement*. You can keep your finger down, slide onto a choice and let go. On a computer, right-click it or press Shift+F10.
 - **Everything else opens on top** of the section you came from: Who owes me, Categories and budgets, Accounts, Savings goals, the monthly report and so on. To go back, tap **Back** at the top left, **swipe right from anywhere on the screen** (not just the edge), use your phone's back gesture or button, or press Escape on a keyboard. A swipe can be caught halfway and pulled back.
@@ -88,25 +89,28 @@ If your phone is set to *reduce motion*, the sliding and growing become short fa
 
 More, then *Appearance and security*, then **Colours**.
 
-All four share one design (the same layout, type and spacing); a look chooses the accent colour and whether the app is light or dark.
+All four share one design (the same layout, type and spacing); a look chooses the colour of the month's card and of highlights, and whether the app is light or dark. Account cards keep their own colours in every look.
 
 | Look | What it is like |
 | --- | --- |
-| **Soft indigo** | A soft blueberry accent on a pale lavender page. Follows your phone's light or dark setting (the *Appearance* row appears here). |
-| **Alabaster & Cobalt** | Cobalt blue accent. Always light. On Home the top bar says *Exp Tracker*. |
-| **Obsidian & Emerald** | Mint green accent with near-black writing on it. Always dark. On Home the top bar says *Exp Tracker*. |
-| **Gold** | Gold accent. Always dark. |
+| **Midnight** | The default. Near-black, with a violet month card and violet highlights. Dark. |
+| **Daylight** | The light look: a pale grey page, white boxes, black buttons and a blue month card. |
+| **Emerald night** | Green-black, with an emerald month card. Dark. |
+| **Gold night** | Warm black, with a gold month card (the classic gold look). Dark. |
 
-![Soft indigo light and dark, Alabaster and Cobalt, Obsidian and Emerald, and Gold side by side](readme-looks.png)
+![Midnight, Daylight, Emerald night and Gold night side by side](readme-looks.png)
 
-*Soft indigo (light and dark), Alabaster & Cobalt, Obsidian & Emerald and Gold.*
+*Midnight, Daylight, Emerald night and Gold night.*
 
 The design in every look
-- **Home** opens with **Total balance**: the month's income minus its spending. When the month has no income it says *Total spent* instead. Under it are three cards: **Income**, **Expenses** and **Remaining budget** (what is left of all your monthly budgets; amber from 80% used, red when over).
+- **Home is a wallet.** It opens on a row of cards you swipe sideways: first the month (*Left over this month*, its income minus its spending, or *Spent this month* when there is no income), then one card per account with its balance, each in its own colour, and a last card to add an account. Tap an account card to change it.
+- **Under the cards** are the ways to add (*Expense*, *Income*, *Move* or *Owes me*, and *Statement*), then the month as boxes: **Money in** and **Money out**, each with its days as small bars, and **Budgets** (what is left of all your monthly budgets; amber from 80% used, red when over). Then the month's latest payments, with *See all*.
+- **Lists show a round initial** for each payment (the merchant's first letter on its category's colour; statement prefixes such as *UPI-* are skipped).
+- **Activity** opens with the month's days as bars: tap a day to see only that day, and tap it again to see all. A day far bigger than the rest (rent, a salary) is drawn cut, so the other days stay readable.
 - **Money in is green, money out is coral red, budget warnings are amber.** Nothing else uses those colours.
-- **Every category has one colour and one icon** (Lucide icons, bundled in the app), shown on a soft tint of that colour, the same in lists, filters, the add form, the charts and the import review. Categories you add yourself get a colour of their own that never changes.
-- **Soft and friendly:** rounded cards and buttons, gentle shadows instead of lines in the light looks, and no gradients.
-- **One rounded font, Nunito, bundled in the app.** Every amount uses equal-width digits so columns line up, and every amount is written the same way: currency sign, thousands separators and two decimals (set smaller in the big figures).
+- **Every category has one colour and one icon** (Lucide icons, bundled in the app), shown in a fine ring and a faint tint of that colour, the same in lists, filters, the add form, the charts and the import review. Categories you add yourself get a colour of their own that never changes.
+- **Calm and dark:** near-black surfaces with fine edges, white for the main action (the + button, Save, the chosen option), and one colour per look for highlights.
+- **One font, Geist, bundled in the app.** Every amount uses equal-width digits so columns line up, and every amount is written the same way: currency sign, thousands separators and two decimals (set smaller in the big figures).
 - **Charts:** Home has *Month so far* (spending as a running total, last month dashed, your budgets as a line); Insights has *Where it went* (a ring with each category labelled beside it) on its Spending page and *Last 6 months* on Trends.
 - **On a wide screen** (a computer, or a tablet held sideways) the bottom bar becomes a sidebar on the left with the + button at its top, Home has two columns, and forms open as a window that grows from where you clicked.
 - **Movement follows your finger and explains something:** screens slide in from the right and follow your swipe back, menus grow out of the button you tapped, a new row settles into the list with a brief tint, a deleted row fades where it was, and the big figures roll to their new value. Everything can be interrupted halfway. If your phone is set to *reduce motion*, these become short fades or nothing.
@@ -192,7 +196,7 @@ The app lives in the GitHub repository `ashir-mansuri/expense-tracker`, shown on
 - **No "Install app" in Chrome.** Look for *Add to home screen*. Make sure the page has fully loaded, and that you are in Chrome rather than inside another app's built-in browser.
 - **The file will not import.** Use the Excel or CSV version of the statement from your bank. A PDF that is a photo of a page cannot be read.
 - **I forgot the passphrase or the backup password.** It cannot be recovered. That is what keeps the data private.
-- **Cobalt, Obsidian and Gold have no Appearance row.** Correct. Cobalt is always light; Obsidian and Gold are always dark. Choose Soft indigo to pick light, dark or match-my-phone.
+- **There is no light or dark setting any more.** Correct. Every look is dark except Daylight; choose that one for a light app.
 
 ## Files and credits
 Everything sits in one flat folder, so it can be uploaded to GitHub with *Add file, Upload files*.
@@ -209,13 +213,13 @@ Everything sits in one flat folder, so it can be uploaded to GitHub with *Add fi
 | `prepaint.js` | Sets the colours before the first paint so there is no flash |
 | `sw.js` | Lets the app work without internet. Its version is `et-v17`; raise it whenever any file changes so phones pick up the new copy |
 | `manifest.webmanifest`, `icon-*.png`, `apple-touch-icon.png` | What the phone needs to install it |
-| `nunito-latin.woff2`, `nunito-latin-ext.woff2`, `nunito-license.txt` | Nunito, the one font of the app (the second file holds the ₹ sign) |
+| `geist-latin.woff2`, `geist-latin-ext.woff2`, `geist-license.txt` | Geist, the one font of the app (the `-ext` file holds the ₹ sign) |
 | `readme-*.png` | The pictures in this file |
 | `pdf.min.mjs`, `pdf.worker.min.mjs` | pdf.js, used only to read text PDFs on the phone |
 
-Credits: pdf.js 6.2.108 by Mozilla (Apache License 2.0, https://github.com/mozilla/pdf.js). Nunito by The Nunito Project Authors (SIL Open Font License 1.1, see `nunito-license.txt`). Icons from Lucide (ISC License, https://lucide.dev). Everything else is original to this project.
+Credits: pdf.js 6.2.108 by Mozilla (Apache License 2.0, https://github.com/mozilla/pdf.js). Geist by The Geist Project Authors (SIL Open Font License 1.1, see `geist-license.txt`). Icons from Lucide (ISC License, https://lucide.dev). Everything else is original to this project.
 
-Version 4.0.0 (web). A new look and new ways to get around; nothing about your data or how it is counted changed. Soft and friendly design with the rounded Nunito font and soft category tints; a floating bottom bar with icons that fill in and a bar that shrinks while you scroll; a + button that adds an expense, or shows the other ways to add when held; screens such as Categories, Accounts and the report open on top and go back with a swipe from anywhere; big titles that slide into the bar; Insights in three swipeable pages; forms you can drag down to close; menus that grow out of their button; a sidebar on computers. The old font files (`inter-*`, `display-*`, `jetbrains-mono-*`) are no longer used and can be deleted from the repository.
+Version 4.0.0 (web). A new look and new ways to get around; nothing about your data or how it is counted changed. A new Wallet design: Home opens on cards you swipe (the month, then each account), with the ways to add, money in and out as boxes with daily bars, budgets and the latest payments under them; round initials in lists; tappable day bars on Activity; one font (Geist); four looks (Midnight, Daylight, Emerald night, Gold night); a floating bottom bar with icons that fill in and a bar that shrinks while you scroll; a + button that adds an expense, or shows the other ways to add when held; screens such as Categories, Accounts and the report open on top and go back with a swipe from anywhere; big titles that slide into the bar; Insights in three swipeable pages; forms you can drag down to close; menus that grow out of their button; a sidebar on computers. The old font files (`inter-*`, `display-*`, `jetbrains-mono-*`) are no longer used and can be deleted from the repository.
 
 Version 3.7.0 (web). A visual and usability redesign; nothing about your data or how it is counted changed. One design for all four looks built from shared colour, spacing and type settings, Total balance with Income, Expenses and Remaining budget cards on Home, one colour and icon per category everywhere, a *Month so far* chart and a category ring on Insights, a bigger amount field with an icon category picker and messages that say what is missing, a sidebar on computers, calmer motion that follows *reduce motion*, and keyboard and screen-reader fixes.
 
