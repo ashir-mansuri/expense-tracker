@@ -10,8 +10,9 @@ import { buildWorkbook, excelDate } from './xlsx.js';
 import { initEntry, entryHTML } from './entry.js';
 import { sealText, openText, looksEncrypted, available as vaultAvailable } from './vault.js';
 import { groupPeople, totalsByCurrency, repayPlan, suggestRepayments, reminderText, leftOf, paidOf, personKey } from './owed.js';
-import { catColor, catIcon, catStyle } from './catstyle.js';
+import { catIcon, catStyle } from './catstyle.js';
 import { Pill, Stack, tabIcon, bindTitle, growMenu, holdForShortcuts, bindSwipeTabs, bindSheetDrag, bindCarousel } from './nav.js';
+import { addLens } from './glass.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -188,7 +189,16 @@ function monthNav(key, scope) {
 
 // iPhone and iPad word things differently from Android (Safari, Files and iCloud Drive versus the browser, Downloads and a cloud drive).
 const onIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const LOOKS = ['indigo', 'gold', 'cobalt', 'obsidian'];
+// Themes. Graphite (stored as 'indigo') is the flat Figma design and Daylight its light twin; the other four are colour themes.
+// The stored names are kept from earlier versions, so a saved choice still opens in the nearest new theme.
+const THEMES = [['indigo', 'Graphite'], ['cobalt', 'Daylight'], ['ocean', 'Ocean'], ['obsidian', 'Forest'], ['gold', 'Sunset'], ['rose', 'Rose']];
+const LOOKS = THEMES.map(([id]) => id);
+const VIVID = ['ocean', 'obsidian', 'gold', 'rose'];
+const GLASS_KEY = 'expense-tracker.glass'; // read by prepaint.js, so the glass is there from the first frame
+const PAPER = { indigo: '#000000', cobalt: '#F7F7F7', ocean: '#010D16', obsidian: '#020F07', gold: '#150702', rose: '#15060C' };
+const glassOn = () => Boolean(store.settings.glass);
+const glassLevel = () => (Number.isFinite(store.settings.glassLevel) ? store.settings.glassLevel : 50);
+let lenses = [];
 const lookOf = () => (LOOKS.includes(store.settings.look) ? store.settings.look : 'indigo');
 
 // The top of a section: a bar that stays put, and a large title that scrolls with the page and lands in the bar as it
@@ -223,7 +233,7 @@ function tileHTML(t) {
 function catRow(item, clickable) {
   const inner = `<div class="line">${catBadge(item.name)}
       <span class="name">${esc(item.name)}</span><span class="pct num">${A.fmtPct(item.share)}</span><span class="amt num">${money(item.total)}</span></div>
-    <div class="bar" style="height:6px"><div class="bar-fill" style="width:${(item.share * 100).toFixed(1)}%;background:var(--cat)"></div></div>`;
+    <div class="bar" style="height:8px"><div class="bar-fill" style="width:${(item.share * 100).toFixed(1)}%"></div></div>`;
   return clickable ? `<button class="cat-row" style="${catStyle(item.name)}" data-action="show-category" data-category="${esc(item.name)}">${inner}</button>` : `<div class="cat-row" style="${catStyle(item.name)}">${inner}</div>`;
 }
 
@@ -423,7 +433,7 @@ function renderDashboard() {
     + slot(9, budgets) + slot(10, billsCard()) + slot(11, goalsCard());
   // accounts are cards in the wallet now, so the old Accounts card is gone from Home
   const top = walletHTML(s, ins.savingsRate) + quickActions() + (store.transactions.length ? monthDuoHTML(items, s, ins.budgets) + recentHTML(items) : '');
-  return mast('Expenses', { actions: importBtn() + currencyBtn(), nav: monthNav(ui.month, 'dash'), swipe: true })
+  return mast('Home', { actions: importBtn() + currencyBtn(), nav: monthNav(ui.month, 'dash'), swipe: true })
     + `<div class="screen"><div class="home-top ${ui.slide}">${top}</div><div class="stack dash ${ui.slide}"><div class="dash-main">${main}</div><div class="dash-side">${side}</div>${slot(14, otherNote)}</div></div>`;
 }
 
@@ -440,13 +450,8 @@ function renderInsights() {
     <ul class="sentences">${ins.sentences.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></section>`;
 
   let detail = '', habits = '';
-  if (s.expense > 0) {
-    // Where the money went, as a ring with each category labelled beside it in its own colour
-    const slices = A.slices(s.expenseByCategory).map((sl) => ({ ...sl, color: sl.slot === null ? C.OTHER : catColor(sl.name) }));
-    const rows = slices.map((sl) => `<${sl.slot === null ? 'div' : `button data-action="show-category" data-category="${esc(sl.name)}"`} class="l" style="--cat:${sl.color}"><span class="dot"></span><span class="n">${esc(sl.name)}</span><span class="p num">${A.fmtPct(sl.total / s.expense)}</span><span class="v num">${money(sl.total)}</span></${sl.slot === null ? 'div' : 'button'}>`).join('');
-    detail += `<section class="card"><div class="card-head"><h2>Where it went</h2><span class="meta">${s.expenseByCategory.length} ${s.expenseByCategory.length === 1 ? 'category' : 'categories'}</span></div>
-      <div class="donut-row">${C.donut(slices, { size: 148, thickness: 18, centerTop: 'Spent', centerMain: C.compact(s.expense) })}<div class="legend">${rows}</div></div></section>`;
-  }
+  // Where the money went: categories ranked by amount, each with a bar in the accent colour
+  if (s.expense > 0) detail += breakdownCard('Where it went', s.expenseByCategory);
   if (s.count > 0) {
     const busiest = ins.weekdays.reduce((a, b) => (b.average > a.average ? b : a), ins.weekdays[0]);
     habits += `<section class="card"><div class="card-head"><h2>Spending calendar</h2><span class="meta num">Avg ${money(ins.perDay)}/day</span></div>${C.heatmap(ins.daily, key)}<p class="caption">Darker means more spent. Tap a day to see its transactions.</p></section>`;
@@ -837,9 +842,15 @@ const SECTIONS = {
     </div><p class="footer-note">${reportScheduleText()}</p></div>` };
   },
   appearance() {
-    const st = store.settings, look = lookOf();
-    return { title: 'Appearance and security', body: `<div class="screen"><div class="rows">
-      <label class="row setting"><span class="row-ic">${icon('palette')}</span><span class="grow">Colours</span><select data-action="set-look"><option value="indigo" ${look === 'indigo' ? 'selected' : ''}>Midnight</option><option value="obsidian" ${look === 'obsidian' ? 'selected' : ''}>Emerald night</option><option value="gold" ${look === 'gold' ? 'selected' : ''}>Gold night</option><option value="cobalt" ${look === 'cobalt' ? 'selected' : ''}>Daylight (light)</option></select></label>
+    const st = store.settings, look = lookOf(), level = glassLevel();
+    const themes = THEMES.map(([id, name]) => `<label class="theme-opt"><input type="radio" name="look" value="${id}" data-action="set-look" ${look === id ? 'checked' : ''}><span class="sw sw-${id}" aria-hidden="true">${icon('check')}</span>${name}</label>`).join('');
+    return { title: 'Appearance and security', body: `<div class="screen">
+      <fieldset class="field"><legend class="section-title">Theme</legend><div class="themes">${themes}</div></fieldset>
+      <div><div class="rows">
+        <label class="row setting"><span class="row-ic">${icon('sparkles')}</span><span class="grow">Glass<span class="s">See-through panels over a colour wallpaper, like iOS 27</span></span><input type="checkbox" data-action="set-glass" ${glassOn() ? 'checked' : ''}></label>
+        <div class="glass-level" ${glassOn() ? '' : 'hidden'}><span aria-hidden="true">Clear</span><input type="range" min="0" max="100" step="5" value="${level}" data-action="set-glass-level" aria-label="Glass, from clear to tinted" aria-valuetext="${level}% tinted"><span aria-hidden="true">Tinted</span></div>
+      </div><p class="footer-note">Glass follows your phone: with Reduce transparency on it turns solid, and with Increase contrast it is fully tinted.</p></div>
+      <div><div class="section-title"><span>Security</span></div><div class="rows">
       <label class="row setting"><span class="row-ic">${icon('lock')}</span><span class="grow">Require a PIN to open</span><input type="checkbox" data-action="toggle-pin" ${st.pinHash ? 'checked' : ''}></label>
       ${vaultAvailable() ? `<label class="row setting"><span class="row-ic">${icon('shield')}</span><span class="grow">Lock saved data with a passphrase</span><input type="checkbox" data-action="toggle-encrypt" ${store.encrypted ? 'checked' : ''}></label>` : ''}</div>
       <p class="footer-note">The PIN is a screen lock: a 4–6 digit code asked when the app opens, and it cannot be recovered if forgotten. The passphrase goes further: it scrambles the data stored on this phone, receipt photos included, and you type it each time you open the app. If you forget it, nobody can get your data back, so keep a backup.</p></div></div>` };
@@ -860,7 +871,7 @@ const SECTIONS = {
     return { title: 'About and privacy', body: `<div class="screen"><div class="rows">
       ${counts.map((x) => `<div class="row setting"><span class="grow">${x.c.code} transactions</span><span class="value num">${x.n}</span></div>`).join('')}
       <div class="row setting"><span class="grow">All transactions</span><span class="value num">${store.transactions.length}</span></div>
-      <div class="row setting"><span class="grow">Version</span><span class="value">4.0.0 (web)</span></div></div>
+      <div class="row setting"><span class="grow">Version</span><span class="value">5.0.0 (web)</span></div></div>
       <p class="footer-note">Everything is stored on this device only. Statements are read on this phone and never uploaded. The only request the app makes is for exchange rates, and only when a home currency is set.</p></div>` };
   },
 };
@@ -1626,6 +1637,8 @@ document.addEventListener('click', async (e) => {
 let descTimer = null;
 document.addEventListener('input', (e) => {
   const el = e.target;
+  // the glass slider changes the look while it moves; the choice is saved when it is let go (the change event)
+  if (el.dataset.action === 'set-glass-level') { document.documentElement.style.setProperty('--gl', String(el.value / 100)); el.setAttribute('aria-valuetext', `${el.value}% tinted`); return; }
   if (el.dataset.split && sheetState?.kind === 'tx') {
     const s = sheetState.values.splits[+el.dataset.i]; if (s) s[el.dataset.split] = el.value;
     const save = $('#sheet .save'); if (save) save.disabled = !canSaveTx(sheetState.values);
@@ -1700,6 +1713,8 @@ document.addEventListener('change', async (e) => {
   else if (a === 'toggle-reports') store.setSetting('reportsEnabled', el.checked);
   else if (a === 'set-theme') { store.setSetting('theme', el.value); applyTheme(); }
   else if (a === 'set-look') { store.setSetting('look', LOOKS.includes(el.value) ? el.value : 'indigo'); applyTheme(); }
+  else if (a === 'set-glass') { store.setSetting('glass', el.checked); applyTheme(); }
+  else if (a === 'set-glass-level') { store.setSetting('glassLevel', Math.max(0, Math.min(100, Math.round(+el.value) || 0))); applyTheme(); }
   else if (a === 'toggle-rollover') store.setSetting('budgetRollover', el.checked);
   else if (a === 'set-report-day') store.setSetting('reportDay', +el.value);
   else if (a === 'toggle-encrypt') { await toggleEncryption(el); }
@@ -2029,14 +2044,18 @@ function pushRoute(route, opener) {
 store.subscribe(() => { catIndex = null; if (!sheetState) renderAnimated(); });
 
 function applyTheme() {
-  // Every look is dark except Daylight. (The old light / dark choice is kept in the data but no longer needed.)
-  document.documentElement.removeAttribute('data-theme');
-  const look = lookOf();
-  if (look !== 'indigo') document.documentElement.dataset.look = look; else document.documentElement.removeAttribute('data-look');
+  const r = document.documentElement, look = lookOf();
+  r.removeAttribute('data-theme'); // the old light / dark choice is kept in the data but no longer used
+  if (look === 'indigo') r.removeAttribute('data-look'); else r.dataset.look = look;
+  r.toggleAttribute('data-vivid', VIVID.includes(look));
+  // Glass (iOS 27 Liquid Glass) over any theme; --gl runs from 0, the clearest, to 1, the most tinted
+  r.toggleAttribute('data-glass', glassOn());
+  r.style.setProperty('--gl', String(glassLevel() / 100));
+  try { localStorage.setItem(GLASS_KEY, JSON.stringify({ on: glassOn(), level: glassLevel() })); } catch { /* only saves a flash of the flat look at start */ }
+  for (const build of lenses) build();
   // the browser bar takes the page colour; a light page needs dark clock and battery icons on an iPhone (read again the next time the app is opened)
-  const dark = look !== 'cobalt';
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', look === 'gold' ? '#0E0D0A' : look === 'obsidian' ? '#090D0C' : look === 'cobalt' ? '#F2F3F6' : '#0B0C0F');
-  document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.setAttribute('content', dark ? 'black-translucent' : 'default');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', PAPER[look]);
+  document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.setAttribute('content', look === 'cobalt' ? 'default' : 'black-translucent');
 }
 
 // A link to a report (#report-2026-11) or a year (#year-2026) opens it on top of Insights.
@@ -2074,12 +2093,15 @@ function init() {
   if (added) setTimeout(() => toast(`${added} recurring ${added === 1 ? 'transaction' : 'transactions'} added`), 600);
   // the shell: four section screens, the floating pill, the + button and the stack of pushed screens
   $('#app').innerHTML = ROOT.map((t) => `<section class="tab-screen" id="screen-${t}" data-screen="${t}" aria-label="${ROOT_LABEL[t]}" ${t === ui.tab ? '' : 'hidden'}></section>`).join('');
-  $('#tabbar').innerHTML = `<div class="pill-row"><span class="pill-ind" aria-hidden="true"></span>${[['dashboard', 'home'], ['transactions', 'activity'], ['insights', 'insights'], ['settings', 'more']].map(([t, ic]) => `<button type="button" class="pill-tab" data-action="go" data-tab="${t}" data-tabbtn="${t}">${tabIcon(ic)}<span class="pill-label">${ROOT_LABEL[t]}</span></button>`).join('')}</div>`;
+  $('#tabbar').innerHTML = `<div class="brand" aria-hidden="true">${icon('wallet')}<span>Expense tracker</span></div><div class="pill-row"><span class="pill-ind" aria-hidden="true"></span>${[['dashboard', 'home'], ['transactions', 'activity'], ['insights', 'insights'], ['settings', 'more']].map(([t, ic]) => `<button type="button" class="pill-tab" data-action="go" data-tab="${t}" data-tabbtn="${t}">${tabIcon(ic)}<span class="pill-label">${ROOT_LABEL[t]}</span></button>`).join('')}</div>`;
   const fab = $('#fab');
   fab.innerHTML = `<span class="fab-ic">${icon('plus')}</span><span class="fab-label">Add transaction</span>`;
   holdForShortcuts(fab, openAddMenu);
   pill = new Pill($('#tabbar'));
   pill.select(ui.tab, { instant: true });
+  // Glass: with it on, the bar and the + button bend what is behind their edges (where the browser can)
+  const blur = 'blur(var(--gblur)) saturate(1.8)'; // the slider's blur, after the lens
+  lenses = [addLens($('#tabbar'), { blur, when: () => glassOn() && !window.matchMedia(WIDE).matches }), addLens($('#fab'), { bezel: 14, scale: 34, blur, when: glassOn })];
   stack = new Stack({
     host: $('#stack'), root: $('#root'), render: renderRoute, rootTitle: () => ROOT_LABEL[ui.tab],
     onChange: (depth, revealing) => {

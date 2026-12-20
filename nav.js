@@ -7,16 +7,16 @@ import { SPRING, EASE, spring, clamp, mix, progress, rubberband, project, Veloci
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 // ---------------------------------------------------------------- N5 animated tab icons
-// Each icon has an outline and a filled drawing. Selecting fills it in with a soft spring and one squash-and-pop; never on deselect.
+// Each icon has an outline and a filled drawing (Phosphor regular and fill). Selecting fills it in with a soft spring and one squash-and-pop; never on deselect.
 const GLYPHS = {
-  home: { o: '<path d="M4 10.4 12 4l8 6.4V19a1.6 1.6 0 0 1-1.6 1.6H15v-5.4H9v5.4H5.6A1.6 1.6 0 0 1 4 19z"/>', f: '<path d="M4 10.4 12 4l8 6.4V19a1.6 1.6 0 0 1-1.6 1.6H15v-5.4H9v5.4H5.6A1.6 1.6 0 0 1 4 19z"/>' },
-  activity: { o: '<rect x="4" y="3.5" width="16" height="17" rx="4"/><path d="M8 9h8M8 12.5h8M8 16h5"/>', f: '<rect x="4" y="3.5" width="16" height="17" rx="4"/><path class="cut" d="M8 9h8M8 12.5h8M8 16h5"/>' },
-  insights: { o: '<path d="M11 4.1A8 8 0 1 0 19.9 13H11z"/><path d="M14 3.6V10h6.4A7 7 0 0 0 14 3.6z"/>', f: '<path d="M11 4.1A8 8 0 1 0 19.9 13H11z"/><path d="M14 3.6V10h6.4A7 7 0 0 0 14 3.6z"/>' },
-  more: { o: '<rect x="4" y="4" width="6.5" height="6.5" rx="2.2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="2.2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="2.2"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="2.2"/>', f: '<rect x="4" y="4" width="6.5" height="6.5" rx="2.2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="2.2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="2.2"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="2.2"/>' },
+  home: { o: '<path d="M219.3,108.7l-80-80a16,16,0,0,0-22.6,0l-80,80A15.9,15.9,0,0,0,32,120v96a8,8,0,0,0,8,8h64a8,8,0,0,0,8-8V160h32v56a8,8,0,0,0,8,8h64a8,8,0,0,0,8-8V120A15.9,15.9,0,0,0,219.3,108.7ZM208,208H160V152a8,8,0,0,0-8-8H104a8,8,0,0,0-8,8v56H48V120l80-80,80,80Z"/>', f: '<path d="M224,120v96a8,8,0,0,1-8,8H160a8,8,0,0,1-8-8V164a4,4,0,0,0-4-4H108a4,4,0,0,0-4,4v52a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V120a16,16,0,0,1,4.7-11.3l80-80a16,16,0,0,1,22.6,0l80,80A16,16,0,0,1,224,120Z"/>' },
+  activity: { o: '<path d="M72,104a8,8,0,0,1,8-8h96a8,8,0,0,1,0,16H80A8,8,0,0,1,72,104Zm8,40h96a8,8,0,0,0,0-16H80a8,8,0,0,0,0,16ZM232,56V208a8,8,0,0,1-11.6,7.2L192,200.9l-28.4,14.2a8,8,0,0,1-7.2,0L128,200.9,99.6,215.2a8,8,0,0,1-7.2,0L64,200.9,35.6,215.2A8,8,0,0,1,24,208V56A16,16,0,0,1,40,40H216A16,16,0,0,1,232,56Zm-16,0H40V195.1l20.4-10.2a8,8,0,0,1,7.2,0L96,199.1l28.4-14.2a8,8,0,0,1,7.2,0L160,199.1l28.4-14.2a8,8,0,0,1,7.2,0L216,195.1Z"/>', f: '<path d="M216,40H40A16,16,0,0,0,24,56V208a8,8,0,0,0,11.6,7.2L64,200.9l28.4,14.2a8,8,0,0,0,7.2,0L128,200.9l28.4,14.2a8,8,0,0,0,7.2,0L192,200.9l28.4,14.2A8,8,0,0,0,232,208V56A16,16,0,0,0,216,40ZM176,144H80a8,8,0,0,1,0-16h96a8,8,0,0,1,0,16Zm0-32H80a8,8,0,0,1,0-16h96a8,8,0,0,1,0,16Z"/>' },
+  insights: { o: '<path d="M100,116.4a8,8,0,0,0,4-6.9v-72A8,8,0,0,0,93.3,30,104.1,104.1,0,0,0,25.7,147a8,8,0,0,0,4.5,5.8,7.9,7.9,0,0,0,3.4.74,8,8,0,0,0,4-1.1ZM88,49.6v55.3L40.1,132.5C40,131,40,129.5,40,128A88.1,88.1,0,0,1,88,49.6ZM128,24a8,8,0,0,0-8,8v91.8L41.2,169.7a8,8,0,0,0-2.9,11A104,104,0,1,0,128,24Zm0,192a88.5,88.5,0,0,1-71.5-36.7l75.5-44a8,8,0,0,0,4-6.9V40.4A88,88,0,0,1,128,216Z"/>', f: '<path d="M100,116.4a8,8,0,0,0,4-6.9v-72A8,8,0,0,0,93.3,30,104.1,104.1,0,0,0,25.7,147a8,8,0,0,0,4.5,5.8,7.9,7.9,0,0,0,3.4.74,8,8,0,0,0,4-1.1ZM88,49.6v55.3L40.1,132.5C40,131,40,129.5,40,128A88.1,88.1,0,0,1,88,49.6ZM232,128A104,104,0,0,1,38.3,180.7a8,8,0,0,1,2.9-11L120,123.8V32a8,8,0,0,1,8-8,104,104,0,0,1,89.7,51.5c.11.2.21.3.31.5s.2.4.29.6A103.3,103.3,0,0,1,232,128Z"/>' },
+  more: { o: '<path d="M104,40H56A16,16,0,0,0,40,56v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,104,40Zm0,64H56V56h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,200,40Zm0,64H152V56h48v48Zm-96,32H56a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,104,136Zm0,64H56V152h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,200,136Zm0,64H152V152h48v48Z"/>', f: '<path d="M120,56v48a16,16,0,0,1-16,16H56a16,16,0,0,1-16-16V56A16,16,0,0,1,56,40h48A16,16,0,0,1,120,56Zm80-16H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,200,40Zm-96,96H56a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,104,136Zm96,0H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,200,136Z"/>' },
 };
 export function tabIcon(name) {
   const g = GLYPHS[name];
-  return `<svg class="tab-ic" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><g class="o">${g.o}</g><g class="f">${g.f}</g></svg>`;
+  return `<svg class="tab-ic" viewBox="0 0 256 256" width="24" height="24" aria-hidden="true"><g class="o">${g.o}</g><g class="f">${g.f}</g></svg>`;
 }
 function setIcon(btn, active, animate) {
   const svg = btn.querySelector('.tab-ic'), fill = svg?.querySelector('.f');
@@ -147,7 +147,7 @@ export class Stack {
   under(i) { return i > 0 ? this.entries[i - 1].el : this.root; }
   titleAt(i) { return i > 0 ? this.entries[i - 1].title : this.rootTitle(); }
   layerHTML(view, backLabel) {
-    return `<header class="pbar"><button type="button" class="back" data-nav="back"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg><span class="sr">Back to </span><span class="back-label">${esc(backLabel)}</span></button>
+    return `<header class="pbar"><button type="button" class="back" data-nav="back"><svg viewBox="0 0 256 256" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M165.7,202.3a8,8,0,0,1-11.3,11.3l-80-80a8,8,0,0,1,0-11.3l80-80a8,8,0,0,1,11.3,11.3L91.3,128Z"/></svg><span class="sr">Back to </span><span class="back-label">${esc(backLabel)}</span></button>
       <h2 class="pbar-title" tabindex="-1">${esc(view.title)}</h2><div class="pbar-trail">${view.actions || ''}</div></header><div class="pscroll" data-keep-scroll="push">${view.body}</div><div class="layer-dim" aria-hidden="true"></div>`;
   }
   // the screen beneath follows the top one: parallax and dim from one value

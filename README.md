@@ -5,16 +5,16 @@ Everything stays on your phone. Nothing is sent anywhere, except a request for e
 
 Open it here: https://ashir-mansuri.github.io/expense-tracker/
 
-![Home, Activity, Insights and More in the Midnight look](readme-screens.png)
+![Home, Activity, Insights and More in Graphite, the default theme](readme-screens.png)
 
-*Home, Activity, Insights and More in the Midnight look. All amounts in the pictures are made-up examples.*
+*Home, Activity, Insights and More in Graphite, the default theme. All amounts in the pictures are made-up examples.*
 
 ## Contents
 1. [Install it on an Android phone](#install-it-on-an-android-phone)
 2. [Install it on an iPhone](#install-it-on-an-iphone)
 3. [Your first five minutes](#your-first-five-minutes)
 4. [Getting around](#getting-around)
-5. [The four looks](#the-four-looks)
+5. [Themes and glass](#themes-and-glass)
 6. [What it can do](#what-it-can-do)
 7. [Plan a savings goal](#plan-a-savings-goal)
 8. [Backups: save, restore, move to a new phone](#backups-save-restore-move-to-a-new-phone)
@@ -56,7 +56,7 @@ Good to know on Android
 Good to know on iPhone
 - An iPhone home-screen app keeps its **own separate storage**, apart from Safari. Anything you entered while using the site inside Safari does not appear in the home-screen app. To bring it over, save a backup in Safari and restore it in the home-screen app (see Backups).
 - Save backups to **Files** or **iCloud Drive**.
-- When the app is light (Daylight), the clock and battery text on the iPhone are dark; in the dark looks they are light. A change shows the next time you close and reopen the app.
+- When the app is light (Daylight), the clock and battery text on the iPhone are dark; in the dark themes they are light. A change shows the next time you close and reopen the app.
 
 ## Your first five minutes
 
@@ -83,38 +83,47 @@ Version 4 rebuilt how you move through the app. Nothing about your data changed.
 - **Forms slide up from the bottom.** Drag one down by its handle, or flick it, to close it without saving. A short, slow drag lets it settle back.
 - **Filters and the currency** open as small menus that grow out of the button you tapped.
 
-If your phone is set to *reduce motion*, the sliding and growing become short fades, the bottom bar stays full size, and every gesture still has a button that does the same.
+If your phone is set to *reduce transparency*, the wallpaper and the glass turn into plain solid surfaces. If it is set to *reduce motion*, the sliding and growing become short fades, the bottom bar stays full size, and every gesture still has a button that does the same.
 
-## The four looks
+## Themes and glass
 
-More, then *Appearance and security*, then **Colours**.
+More, then *Appearance and security*. Pick a **Theme**, then turn **Glass** on or off.
 
-All four share one design (the same layout, type and spacing); a look chooses the colour of the month's card and of highlights, and whether the app is light or dark. Account cards keep their own colours in every look.
+Every theme shares one design (the same layout, type and spacing). A theme tints the page, the boxes, the buttons and the month's card.
 
-| Look | What it is like |
+| Theme | What it is like |
 | --- | --- |
-| **Midnight** | The default. Near-black, with a violet month card and violet highlights. Dark. |
-| **Daylight** | The light look: a pale grey page, white boxes, black buttons and a blue month card. |
-| **Emerald night** | Green-black, with an emerald month card. Dark. |
-| **Gold night** | Warm black, with a gold month card (the classic gold look). Dark. |
+| **Graphite** | The default. Black, with grey boxes and a violet + button. Flat and quiet. |
+| **Daylight** | The light theme: a pale grey page, white boxes and black text. |
+| **Ocean** | Deep blue, with a blue month card and account cards in colour. |
+| **Forest** | Deep green, with a green month card. |
+| **Sunset** | Warm brown, with an orange month card. |
+| **Rose** | Deep plum, with a pink month card. |
 
-![Midnight, Daylight, Emerald night and Gold night side by side](readme-looks.png)
+![Graphite, Daylight, Ocean, Forest, Sunset and Rose side by side](readme-looks.png)
 
-*Midnight, Daylight, Emerald night and Gold night.*
+*Graphite, Daylight, Ocean, Forest, Sunset and Rose.*
 
-The design in every look
+**Glass** works with any theme, in the spirit of Apple's Liquid Glass on iOS 27. A soft wallpaper in the theme's colours appears behind everything, and the boxes, the top bar, the bottom bar and the + button become see-through, with a bright rim of light at their edges. A slider from **Clear** to **Tinted** sets how much of the wallpaper shows through, much like the iPhone setting. If your phone is set to *reduce transparency*, glass turns solid; if it is set to *increase contrast*, glass is fully tinted.
+
+![Glass in Ocean at Clear, Sunset in the middle and Daylight at Tinted](readme-glass.png)
+
+*Glass: Ocean at Clear, Sunset in the middle, Daylight at Tinted.*
+
+The design in every theme
 - **Home is a wallet.** It opens on a row of cards you swipe sideways: first the month (*Left over this month*, its income minus its spending, or *Spent this month* when there is no income), then one card per account with its balance, each in its own colour, and a last card to add an account. Tap an account card to change it.
 - **Under the cards** are the ways to add (*Expense*, *Income*, *Move* or *Owes me*, and *Statement*), then the month as boxes: **Money in** and **Money out**, each with its days as small bars, and **Budgets** (what is left of all your monthly budgets; amber from 80% used, red when over). Then the month's latest payments, with *See all*.
-- **Lists show a round initial** for each payment (the merchant's first letter on its category's colour; statement prefixes such as *UPI-* are skipped).
+- **Lists show a round initial** for each payment (the merchant's first letter; statement prefixes such as *UPI-* are skipped).
 - **Activity** opens with the month's days as bars: tap a day to see only that day, and tap it again to see all. A day far bigger than the rest (rent, a salary) is drawn cut, so the other days stay readable.
 - **Money in is green, money out is coral red, budget warnings are amber.** Nothing else uses those colours.
-- **Every category has one colour and one icon** (Lucide icons, bundled in the app), shown in a fine ring and a faint tint of that colour, the same in lists, filters, the add form, the charts and the import review. Categories you add yourself get a colour of their own that never changes.
-- **Calm and dark:** near-black surfaces with fine edges, white for the main action (the + button, Save, the chosen option), and one colour per look for highlights.
+- **Every category has one icon** (Phosphor icons, bundled in the app), the same in lists, filters, the add form and the import review.
+- **The lens.** With Glass on, in Chrome, Edge, Samsung Internet and other Chromium browsers (most Android phones), the bottom bar and the + button also bend the content behind their rounded edges, like light through the rim of a lens. Safari (every iPhone browser) and Firefox cannot do this yet, so there the glass keeps its blur and rim without the bend.
+- **Buttons sink slightly under your finger**, so every tap is felt. The main action (Save, the + button) is the theme's colour.
 - **One font, Geist, bundled in the app.** Every amount uses equal-width digits so columns line up, and every amount is written the same way: currency sign, thousands separators and two decimals (set smaller in the big figures).
-- **Charts:** Home has *Month so far* (spending as a running total, last month dashed, your budgets as a line); Insights has *Where it went* (a ring with each category labelled beside it) on its Spending page and *Last 6 months* on Trends.
-- **On a wide screen** (a computer, or a tablet held sideways) the bottom bar becomes a sidebar on the left with the + button at its top, Home has two columns, and forms open as a window that grows from where you clicked.
+- **Charts:** Home has *Month so far* (spending as a running total, last month dashed, your budgets as a line); Insights has *Where it went* (each category with its share as a bar) on its Spending page and *Last 6 months* on Trends.
+- **On a wide screen** (a computer, or a tablet held sideways) the bottom bar becomes a sidebar on the left with an *Add transaction* button at its foot, Home has two columns, and forms open as a window that grows from where you clicked.
 - **Movement follows your finger and explains something:** screens slide in from the right and follow your swipe back, menus grow out of the button you tapped, a new row settles into the list with a brief tint, a deleted row fades where it was, and the big figures roll to their new value. Everything can be interrupted halfway. If your phone is set to *reduce motion*, these become short fades or nothing.
-- **Keyboard and screen readers:** visible focus rings, Escape closes a form, dialog or menu and goes back from a screen opened on top, Tab stays inside an open form, the Insights pages work with the arrow keys, the spending calendar works with Enter, focus returns to what you tapped when you go back, and every icon button has a name. Text meets WCAG AA contrast in all four looks.
+- **Keyboard and screen readers:** visible focus rings, Escape closes a form, dialog or menu and goes back from a screen opened on top, Tab stays inside an open form, the Insights pages work with the arrow keys, the spending calendar works with Enter, focus returns to what you tapped when you go back, and every icon button has a name. Text meets WCAG AA contrast in all six themes, with Glass on or off.
 
 ## What it can do
 - **Bank statements** (Excel, CSV, PDF or pasted text). A small helper on the phone reads the file, checks it against the bank's running balance, groups rows by payee, learns the names you teach it, skips rows you already have, and can undo the whole import.
@@ -190,13 +199,15 @@ The app lives in the GitHub repository `ashir-mansuri/expense-tracker`, shown on
 4. On the phone, open the app **twice** (close it fully between the two). The first open fetches the new files, the second shows them. *More*, then *About and privacy*, shows the version number.
 
 ## If something goes wrong
+
+- **The glass does not bend content at its edges on my iPhone.** Expected: Safari, which every iPhone browser uses, cannot run that effect yet; the glass still blurs and has its rim. If Glass is on but everything looks flat and solid, *Reduce transparency* is on in your phone's accessibility settings.
 - **A new box looks empty or does nothing, or the version looks wrong.** Check the file list on GitHub. Every file name must be exactly as in the table below, all lowercase (for example `analytics.js`, not `Analytics.js`). If one starts with a capital letter, open it, tap the pencil, correct the name at the top and commit.
 - **The app still shows the old version.** Close it completely (swipe it away) and open it again, twice. On Android you can also open the site in Chrome and pull down to refresh.
 - **My entries disappeared.** First check you are in the same place you used before. On iPhone, Safari and the home-screen app do not share data. Then restore your latest backup.
 - **No "Install app" in Chrome.** Look for *Add to home screen*. Make sure the page has fully loaded, and that you are in Chrome rather than inside another app's built-in browser.
 - **The file will not import.** Use the Excel or CSV version of the statement from your bank. A PDF that is a photo of a page cannot be read.
 - **I forgot the passphrase or the backup password.** It cannot be recovered. That is what keeps the data private.
-- **There is no light or dark setting any more.** Correct. Every look is dark except Daylight; choose that one for a light app.
+- **There is no light or dark setting.** Correct. Every theme is dark except Daylight; choose that one for a light app.
 
 ## Files and credits
 Everything sits in one flat folder, so it can be uploaded to GitHub with *Add file, Upload files*.
@@ -204,20 +215,24 @@ Everything sits in one flat folder, so it can be uploaded to GitHub with *Add fi
 | File | What it is |
 | --- | --- |
 | `index.html`, `app.js`, `app.css` | The app and its look |
+| `glass.js` | The glass lens on the bottom bar and the + button (when Glass is on and the browser supports it) |
 | `nav.js`, `motion.js` | Getting around: the bottom bar, screens opened on top with swipe back, big titles, menus that grow from their button, swipeable pages, forms you can drag away, and the springs that move them |
 | `store.js`, `schema.js`, `vault.js` | Saving, checking backups, passphrase lock |
 | `entry.js`, `quick.js`, `owed.js` | Add by typing, SMS reading, who-owes-me |
 | `importui.js`, `statement.js`, `reader.js`, `xlsx.js` | Bank statement import |
-| `analytics.js`, `charts.js`, `categorize.js`, `rates.js`, `receipts.js`, `sheets.js`, `icons.js` | Insights, charts, categories, exchange rates, receipt photos, bottom sheets, icons (Lucide) |
+| `analytics.js`, `charts.js`, `categorize.js`, `rates.js`, `receipts.js`, `sheets.js`, `icons.js` | Insights, charts, categories, exchange rates, receipt photos, bottom sheets, icons (Phosphor) |
 | `catstyle.js` | The colour and icon of each category, used everywhere |
 | `prepaint.js` | Sets the colours before the first paint so there is no flash |
-| `sw.js` | Lets the app work without internet. Its version is `et-v17`; raise it whenever any file changes so phones pick up the new copy |
+| `sw.js` | Lets the app work without internet. Its version is `et-v19`; raise it whenever any file changes so phones pick up the new copy |
 | `manifest.webmanifest`, `icon-*.png`, `apple-touch-icon.png` | What the phone needs to install it |
 | `geist-latin.woff2`, `geist-latin-ext.woff2`, `geist-license.txt` | Geist, the one font of the app (the `-ext` file holds the ₹ sign) |
 | `readme-*.png` | The pictures in this file |
 | `pdf.min.mjs`, `pdf.worker.min.mjs` | pdf.js, used only to read text PDFs on the phone |
+| `package.json`, `package-lock.json`, `oxlint.config.ts`, `.gitignore` | Only for checking the code on a computer (`npm install`, then `npm run lint`, using Cloudflare's Oxlint rules). The app does not use them |
 
-Credits: pdf.js 6.2.108 by Mozilla (Apache License 2.0, https://github.com/mozilla/pdf.js). Geist by The Geist Project Authors (SIL Open Font License 1.1, see `geist-license.txt`). Icons from Lucide (ISC License, https://lucide.dev). Everything else is original to this project.
+Credits: pdf.js 6.2.108 by Mozilla (Apache License 2.0, https://github.com/mozilla/pdf.js). Geist by The Geist Project Authors (SIL Open Font License 1.1, see `geist-license.txt`). Icons from Phosphor (MIT License, https://phosphoricons.com). Everything else is original to this project.
+
+Version 5.0.0 (web). A new design system and themes; nothing about your data or how it is counted changed. The look follows a Figma design file: one set of colour, spacing, corner and type settings shared by every screen, flat grey boxes, rows without dividers, Phosphor icons, a translucent floating bottom bar, and a sidebar with an *Add transaction* button on computers. Six themes (Graphite, Daylight, Ocean, Forest, Sunset, Rose), where the colour themes tint the page, the boxes and the cards. Glass, in the spirit of iOS 27, works over any theme, with a Clear to Tinted slider, and turns solid with *reduce transparency* and fully tinted with *increase contrast*. *Where it went* on Insights is now a list with bars instead of a ring. The unused `readme-obsidian.png` can be deleted from the repository.
 
 Version 4.0.0 (web). A new look and new ways to get around; nothing about your data or how it is counted changed. A new Wallet design: Home opens on cards you swipe (the month, then each account), with the ways to add, money in and out as boxes with daily bars, budgets and the latest payments under them; round initials in lists; tappable day bars on Activity; one font (Geist); four looks (Midnight, Daylight, Emerald night, Gold night); a floating bottom bar with icons that fill in and a bar that shrinks while you scroll; a + button that adds an expense, or shows the other ways to add when held; screens such as Categories, Accounts and the report open on top and go back with a swipe from anywhere; big titles that slide into the bar; Insights in three swipeable pages; forms you can drag down to close; menus that grow out of their button; a sidebar on computers. The old font files (`inter-*`, `display-*`, `jetbrains-mono-*`) are no longer used and can be deleted from the repository.
 
