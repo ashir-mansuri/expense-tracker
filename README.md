@@ -102,7 +102,15 @@ Questions it can answer:
 
 Every part of an entry shows as a small button under the box: category, day, money in or out, account, repeat. Tap one to change it. Under an answer, *See all* opens Activity with exactly those payments. While you type, the box offers names from your own list, with the usual amount when it is always the same.
 
-It follows rules, not a chat robot, so it knows your own categories, shops, people, accounts and goals, and says so plainly when it does not understand.
+### The small AI in it
+
+A small neural network, made for this app, works out what you mean. It is part of the app (about 200 KB), runs on the phone, needs no internet and answers at once.
+
+- **English, and Gujarati in English letters**, however you spell it: `aa mahine ketlo kharcho thayo?`, `gaya mahine petrol ma ketla gaya`, `petrol na 500 aapya`, `ravi ne 500 udhar aapya`. Gujarati script works too. It answers in the language you ask in.
+- **Questions that need thought:** `why did I spend more?` / `kharcho kem vadhyo?`, `where can I cut?` / `kya ghatadi saku?`, `how much will I spend by the end of the month?`, `anything unusual?`, `how do I save 60,000 in 6 months?` / `6 mahina ma 60000 kevi rite bachavu?`
+- **It follows on:** after a question, just write `and last month?` or `ane petrol ma?`
+- **It learns:** `what do you know about me?` / `mara vishe su jane che?` shows what it has worked out from your entries. Teach it a word with `ghughra means food`. If it reads you wrong, tap *Not this?* and pick what you meant; it remembers. All of this stays on the phone and goes into your backup.
+- **It never makes up a figure.** The network only reads the words. The amounts are worked out from your entries. It cannot chat about other things, and says so.
 
 ## Getting around
 
@@ -239,6 +247,7 @@ Everything sits in one flat folder, so it can be uploaded to GitHub with *Add fi
 | --- | --- |
 | `index.html`, `app.js`, `app.css` | The app and its look |
 | `entry.js`, `quick.js`, `ask.js` | The box on Month: `quick.js` reads what you want to add, `ask.js` answers questions, `entry.js` shows both |
+| `brain.js`, `brain-model.js`, `think.js` | The small AI: `brain.js` runs the network, `brain-model.js` is what it has learned, `think.js` answers why, where to cut, month end, plans and habits |
 | `analytics.js`, `insight.js`, `insightui.js`, `charts.js` | The figures, and the Insights screens |
 | `nav.js`, `motion.js`, `glass.js` | Getting around, springs and gestures, and the glass lens |
 | `store.js`, `schema.js`, `vault.js` | Saving, checking backups, passphrase lock |
@@ -246,7 +255,7 @@ Everything sits in one flat folder, so it can be uploaded to GitHub with *Add fi
 | `owed.js`, `categorize.js`, `rates.js`, `receipts.js`, `sheets.js` | Who owes me, categories, exchange rates, receipt photos, old Excel files |
 | `icons.js`, `catstyle.js` | Icons (Phosphor), and the colour and icon of each category |
 | `prepaint.js` | Sets the colours before the first paint so there is no flash |
-| `sw.js` | Lets the app work without internet. Its version is `et-v21`; raise it whenever any file changes so phones pick up the new copy |
+| `sw.js` | Lets the app work without internet. Its version is `et-v22`; raise it whenever any file changes so phones pick up the new copy |
 | `manifest.webmanifest`, `icon-*.png`, `apple-touch-icon.png` | What the phone needs to install it |
 | `inter-*.woff`, `inter-license.txt` | Inter, the one font of the app |
 | `readme-*.png` | The pictures in this file |
@@ -254,6 +263,8 @@ Everything sits in one flat folder, so it can be uploaded to GitHub with *Add fi
 | `package.json`, `package-lock.json`, `oxlint.config.ts`, `.gitignore` | Only for checking the code on a computer (`npm install`, then `npm run lint`, using Cloudflare's Oxlint rules). The app does not use them |
 
 Credits: pdf.js 6.2.108 by Mozilla (Apache License 2.0, https://github.com/mozilla/pdf.js). Inter by The Inter Project Authors (SIL Open Font License 1.1, see `inter-license.txt`). Icons from Phosphor (MIT License, https://phosphoricons.com). Everything else is original to this project.
+
+Version 6.1.0 (web). A small AI on the phone that understands English and Gujarati typed in English letters, follows on from your last question, explains and advises, and learns from what you correct.
 
 Version 6.0.0 (web). A new design, new Insights, and a box that answers questions; your saved entries stay as they are.
 - **Design:** four sections (Month, Activity, Insights, Plan), an iOS 27 glass theme that is on by default, a Solid theme, light and dark, and six colours.

@@ -1,11 +1,14 @@
 // The box on Month. Type, paste or dictate, and it works out what you mean: payments to add, a bank message, a transfer, a
-// budget, a goal, or a question about your money. What it understood shows underneath, and every part can be tapped to change.
+// budget, a goal, or a question about your money, in English or in Gujarati. What it understood shows underneath, and every
+// part can be tapped to change. brain.js works out what is meant, quick.js reads payments, ask.js and think.js answer.
 import { store, todayISO, parseISODate } from './store.js';
 import { icon, iconFill } from './icons.js';
-import { fmtMoney, fmtDay, fmtRound, goalPlans, goalProgress, upcomingBills } from './analytics.js';
+import { fmtMoney, fmtDay, fmtRound, goalPlans, goalProgress, upcomingBills, payeeKey } from './analytics.js';
 import { buildIndex, normalise } from './categorize.js';
-import { readText, classify } from './quick.js';
-import { ask, ideas } from './ask.js';
+import { readText, classify, looksLikeBankMessage } from './quick.js';
+import { ask, ideas, goalLine } from './ask.js';
+import * as brain from './brain.js';
+import { reply, isThought, samples, NAMES } from './think.js';
 import { markDuplicates } from './statement.js';
 import { repayPlan, owes, groupPeople } from './owed.js';
 import { catIcon, catStyle } from './catstyle.js';
@@ -16,6 +19,10 @@ const $ = (sel, root = document) => root.querySelector(sel);
 let draft = '';
 let items = [];
 let answer = null; // set while the text is a question
+let frame = null;  // what the network made of the words
+let before = null; // the question before this one, for “and last month?”
+let others = false; // “Not this?” was tapped
+let back = false;   // the box was just entered again
 let kind = 'empty';
 let hint = '';
 let hooks = { toast: () => {}, edit: () => {}, ledger: () => [], cur: () => 'INR', insights: () => null, show: () => {}, go: () => {}, moneyHTML: fmtMoney };
@@ -43,9 +50,9 @@ function askContext() {
   return {
     today: todayISO(), currency: hooks.cur(), categories: store.categories,
     get items() { return items(); }, get goals() { return goals(); }, get accounts() { return accounts(); },
-    people: () => groupPeople(store.owed), budgets: () => ins().budgets,
+    people: () => groupPeople(store.owed), budgets: () => ins().budgets, insights: ins, payee: payeeKey, goalLine, rules: store.rules, rawGoals: store.goals, transactions: store.transactions, taught: store.merchants, said: store.settings.brain?.said,
     upcoming: () => upcomingBills(store.rules).filter((b) => b.rule.currency === hooks.cur()).map((b) => ({ name: b.rule.desc || b.rule.category, category: b.rule.category, amount: b.rule.amount, type: b.rule.type, due: b.due })),
-    safe: () => { const f = ins().forecast; return !f || f.safePerDay === null ? { perDay: null } : { perDay: f.safePerDay, left: f.safePerDay * (f.daysLeft + 1), days: f.daysLeft + 1, basis: f.basis === 'budgets' ? 'in your budgets' : 'to match your usual month' }; },
+    safe: () => { const f = ins().forecast; return !f || f.safePerDay === null ? { perDay: null } : { perDay: f.safePerDay, left: f.safePerDay * (f.daysLeft + 1), days: f.daysLeft + 1, basis: f.basis === 'budgets' ? 'in your budgets' : 'to match your usual month', basisGu: f.basis === 'budgets' ? 'tamara budget ma' : 'normal mahina jetlu rakhva' }; },
   };
 }
 
@@ -57,11 +64,83 @@ function parse() {
   }
 }
 
+// Two readers: the rules for English, which are exact, and the network, for Gujarati, for slips of the finger, and for
+// questions that need some thought. Gives back an answer, rows to add, or a hint.
+function route(text) {
+  const base = askContext(); let f = null;
+  frame = null;
+  const rules = () => { const a = ask(text, base); return a ? { answer: a } : readText(text, context()); };
+  // "kariyanu 850": the network knows what the word stands for, so the category is right the first time
+  const placed = (r, d) => { const list = (r.items || []).filter((it) => it.kind === 'tx'); list.forEach((it, i) => { const cat = d.categories?.length === list.length ? d.categories[i] : list.length === 1 ? d.category : null; if (cat && it.type === 'Expense' && !it.lentTo && !['taught', 'history'].includes(it.source2) && (it.unsure || f.gu)) { it.category = cat; it.unsure = false; } }); return r; };
+  if (!text.trim() || text.length > 160 || /\n/.test(text) || looksLikeBankMessage(text)) return rules();
+  f = brain.read(text, base);
+  if (!f) return rules();
+  if (f.want === 'more') f = follow(f) || f;
+  frame = f;
+  const c = { ...base, gu: f.gu }, mine = (a) => (a ? { answer: { ...a, own: true } } : null), put = (x) => {
+    // "rent sivay", "except rent": everything, less that
+    if (['q_total', 'q_income'].includes(x.want) && x.words.some((w) => LESS.test(w.w))) {
+      const what = x.want === 'q_income' && x.words.some((w) => w.tag === 'SALARY') ? { word: 'Salary' } : brain.about(x, c), all = ask(brain.question({ ...x, words: x.words.filter((w) => w.tag !== 'SALARY' && !WHAT(w)) }, c), c), part = what && ask(brain.question(x, c, what), c);
+      if (all && part && !part.miss) return { ...all, title: `${all.title} (${f.gu ? `${part.title.split(',')[0]} sivay` : `without ${part.title.split(',')[0]}`})`, figure: (all.figure || 0) - (part.figure || 0), words: undefined, note: '', bars: [], rows: [], more: null, next: [] };
+    }
+    const list = x.want === 'q_total' && x.words.some((w) => w.tag === 'AND') ? brain.several(x, c) : [];
+    if (list.length < 2) return ask(brain.question(x, c), c);
+    const each = list.map((s) => ask(brain.question(x, c, s), c)).filter(Boolean), total = each.reduce((a, e) => a + (e.figure || 0), 0); // one after the other, and together
+    return { ...each[0], title: each.map((e) => e.title.split(',')[0]).join(' + ') + (each[0].title.includes(',') ? `,${each[0].title.split(',').slice(1).join(',')}` : ''), figure: total, words: undefined, note: '', bars: [], more: null, next: [], rows: each.map((e, i) => ({ name: e.title.split(',')[0], category: list[i].category || list[i].kind || each[i].rows[0]?.category, sub: e.note.split(',')[0], amount: fmtMoney(e.figure || 0, base.currency) })) };
+  };
+  if (!f.gu) {
+    if (f.want.startsWith('q_') && isThought(f.want) && f.sure > 0.6) return mine(reply(f, c));
+    if (f.followed) return mine(isThought(f.want) ? reply(f, c) : put(f));
+    if (LESS.test(text) && ['q_total', 'q_income'].includes(f.want)) { const a = put(f); if (a) return mine(a); }
+    const r = rules();
+    if (r.answer && !r.answer.miss) return r;
+    if (r.items?.length || r.hint) return brain.isDeed(f.want) && f.sure > 0.6 ? placed(r, brain.deed(f, c)) : r;
+    if (brain.isQuestion(f.want) && f.sure > 0.6) return mine(put(f)) || r;
+    return isThought(f.want) && f.sure > 0.6 && (f.want !== 'other' || text.trim().split(/\s+/).length > 2) ? mine(reply(f, c)) : r;
+  }
+  if (f.sure < 0.28) return f.words.length < 3 ? { items: [], hint: 'Lakhta raho, jem ke “aa mahine ketlo kharcho thayo?” athva “petrol na 500 aapya”.' } : { answer: { own: true, choose: true, title: 'Barabar samjayu nahi', words: 'Su puchhvu che?', bars: [], rows: [], next: [], say: [] } };
+  if (brain.isDeed(f.want)) {
+    const d = brain.deed(f, c);
+    if (d.need) return { items: [], hint: NEED[d.need] };
+    return placed(readText(d.text, context()), d);
+  }
+  if (isThought(f.want)) return mine(reply(f, c));
+  return mine(put(f));
+}
+const LESS = /\b(?:siva+y|except|excluding|without|vagar|vina)\b/i;
+const NEED = {
+  amount: 'Ketla rupiya? Jem ke “petrol na 500 aapya”.', who: 'Kone, ke kona pase thi? Jem ke “Ravi ne 500 udhar aapya”.', accounts: 'Kaya account mathi? Jem ke “HDFC mathi cash ma 5000 nakhya”.',
+  category: 'Kai category mate? Jem ke “kariyana nu budget 10,000”.', goal: 'Shena mate? Jem ke “June sudhi laptop mate 60,000 bachavva che”.',
+};
+// “ane gaya mahine?” takes over what the question before it was about, and changes only what is new
+const WHEN = new Set(['THIS', 'LAST', 'NEXT', 'MONTH', 'WEEK', 'YEAR', 'DAY', 'TODAY', 'YESTERDAY', 'DAYBEFORE', 'WEEKEND', 'MONTHNAME', 'WEEKDAY', 'SINCE', 'N']);
+const WHAT = (x) => x.tag === 'SUBJ' || x.tag === 'PERSON' || x.tag.startsWith('C_') || ['<cat>', '<place>', '<person>'].includes(x.tag);
+function follow(f) {
+  const when = brain.periods(f).length > 0, what = f.words.some(WHAT), why = f.words.some((x) => x.tag === 'WHY');
+  if (!before && !when && !what) return null;
+  const old = before ? before.words.filter((x) => !(when && WHEN.has(x.tag)) && !(what && WHAT(x))) : [], was = before && !brain.isDeed(before.want) && !['help', 'hello', 'thanks', 'other', 'teach', 'more', 'q_balance', 'q_bills', 'q_owed'].includes(before.want) ? before.want : 'q_total';
+  return { ...f, followed: true, sure: 1, words: [...old, ...f.words.filter((x) => (when && WHEN.has(x.tag)) || WHAT(x))], want: why ? 'q_why' : f.words.some((x) => x.tag === 'THAN') ? 'q_compare' : was === 'q_summary' && what ? 'q_total' : was };
+}
+// What you put right is kept as bare words, without names or amounts, and used the next time you say it like that.
+function remember(want) {
+  const words = frame && brain.skeleton(frame); if (!words) return;
+  store.setSetting('brain', { ...store.settings.brain, said: [...(store.settings.brain?.said || []).filter((x) => x[0] !== words), [words, want]].slice(-60) });
+}
+// An answer longer than the screen moves up, so it can be read without scrolling
+function bring() {
+  const box = $('#entry'); let up = box?.parentElement; while (up && !(up.scrollHeight > up.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(up).overflowY))) up = up.parentElement;
+  if (!up || !answer) return;
+  const at = box.getBoundingClientRect(), top = up.getBoundingClientRect().top, bar = innerWidth < 900 ? 64 : 24;
+  if (at.bottom > innerHeight - 96 && at.top - top > bar) up.scrollBy({ top: Math.min(at.top - top - bar, at.bottom - innerHeight + 110), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+const speaks = () => store.settings.brain?.lang === 'gu';
+function spokenIn() { const gu = !!frame?.gu; if (frame && (answer || items.length) && gu !== speaks()) store.setSetting('brain', { ...store.settings.brain, lang: gu ? 'gu' : 'en' }); }
+
 function read() {
-  answer = draft.trim() ? ask(draft, askContext()) : null;
+  const r = route(draft);
+  answer = r.answer || null;
   if (answer) { kind = 'ask'; items = []; hint = ''; return; }
-  const r = readText(draft, context());
-  kind = r.kind;
+  kind = r.kind || 'sentence';
   hint = r.hint || '';
   items = r.items;
   if (kind === 'sms') {
@@ -174,10 +253,17 @@ function answerHTML(a) {
   const tag = (b, i) => b.value > 0 && (a.bars.length === 2 || (marked === 1 ? b.on : i === big)); // one number on the bars, not all of them
   const bars = a.bars.length > 1 && a.bars.some((b) => b.value > 0) ? `<div class="e-bars ${many ? 'many' : ''}" aria-hidden="true">${a.bars.map((b, i) => `<div class="${b.on ? 'on' : ''}"><u>${tag(b, i) ? esc(short(b.value)) : ''}</u><i style="--v:${(b.value / top).toFixed(3)}"></i><span>${esc(b.label)}</span></div>`).join('')}</div>` : '';
   const row = (r) => { const body = `${r.category ? `<span class="tl sm" style="${catStyle(r.category)}">${iconFill(catIcon(r.category))}</span>` : ''}<span class="grow"><b>${esc(r.name)}</b>${r.sub ? `<span>${esc(r.sub)}</span>` : ''}</span><span class="num">${esc(r.amount)}</span>`; return r.tx ? `<button type="button" class="e-row" data-action="edit" data-id="${esc(r.tx)}">${body}</button>` : r.ask ? `<button type="button" class="e-row" data-e="ask" data-q="${esc(r.ask)}">${body}</button>` : `<div class="e-row">${body}</div>`; };
-  const next = [...(a.more ? [`<button type="button" class="e-ask lead" data-e="more-of">${esc(a.more.label)}</button>`] : []), ...a.next.map((n) => `<button type="button" class="e-ask" data-e="ask" data-q="${esc(n.q)}">${esc(n.label)}</button>`)];
+  const next = [...(a.more ? [`<button type="button" class="e-ask lead" data-e="more-of">${esc(a.more.label)}</button>`] : []), ...(a.act ? [`<button type="button" class="e-ask ${a.act.do === 'teach' ? 'lead' : ''}" data-e="${a.act.do}">${esc(a.act.label)}</button>`] : []), ...a.next.map((n) => `<button type="button" class="e-ask ${n.lead ? 'lead' : ''}" data-e="ask" data-q="${esc(n.q)}">${esc(n.label)}</button>`), ...(a.own ? meantHTML() : [])];
   return `<div class="e-ans"><p class="lc-label">${esc(a.title)}</p><p class="lc-fig num ${a.tone === 'bad' ? 'warn' : a.tone === 'good' ? 'pos' : ''}">${a.words !== undefined ? `<span class="words">${esc(a.words)}</span>` : hooks.moneyHTML(a.figure, a.currency || hooks.cur())}</p>${a.note ? `<p class="lc-note">${esc(a.note)}</p>` : ''}
-    ${a.bar !== undefined ? `<div class="meter ${a.bar > 1 ? 'over' : ''}"><i style="width:${(Math.max(0, Math.min(a.bar, 1)) * 100).toFixed(1)}%"></i></div>` : ''}${bars}${a.rows.length ? `<div class="e-rows">${a.rows.map(row).join('')}</div>` : ''}${next.length ? `<div class="e-next">${next.join('')}</div>` : ''}</div>`;
+    ${a.bar !== undefined ? `<div class="meter ${a.bar > 1 ? 'over' : ''}"><i style="width:${(Math.max(0, Math.min(a.bar, 1)) * 100).toFixed(1)}%"></i></div>` : ''}${bars}${(a.say || []).map((x) => `<p class="e-say">${esc(x)}</p>`).join('')}${a.rows.length ? `<div class="e-rows">${a.rows.map(row).join('')}</div>` : ''}${a.asks ? `<div class="e-asks">${a.asks.map(ideaHTML).join('')}</div>` : ''}${next.length ? `<div class="e-next">${next.join('')}</div>` : ''}</div>`;
 }
+// “Not this?” offers what else the words could have meant; the choice is remembered
+function meantHTML() {
+  const gu = +!!frame?.gu, sure = !answer?.choose, list = (sure ? frame?.others || [] : [frame.want, ...frame.others]).filter((w) => NAMES[w]).slice(0, 3);
+  if (!list.length || frame.followed || ['help', 'hello', 'thanks', 'teach'].includes(frame.want)) return [];
+  return others || !sure ? list.map((w) => `<button type="button" class="e-ask" data-e="meant" data-q="${w}">${esc(NAMES[w][gu])}</button>`) : [`<button type="button" class="e-ask quiet" data-e="wrong">${gu ? 'Aa nahi?' : 'Not this?'}</button>`];
+}
+const ideaHTML = (q) => `<button type="button" class="e-idea" data-e="ask" data-q="${esc(q)}">${icon('search', 'ic-sm')}<span>${esc(q)}</span></button>`;
 const short = (v) => (v >= 1e5 ? `${Math.round(v / 1e3)}k` : v >= 1e3 ? `${(v / 1e3).toFixed(1).replace(/\.0$/, '')}k` : String(Math.round(v)));
 
 // ------------------------------------------------------------------ finishing your words
@@ -216,9 +302,9 @@ function completions() {
 // ------------------------------------------------------------------ painting
 const canPaste = () => typeof navigator.clipboard?.readText === 'function';
 function idleHTML() {
-  const list = ideas(askContext());
-  return `<div class="e-idle">${list.map((q) => `<button type="button" class="e-idea" data-e="ask" data-q="${esc(q)}">${icon('search', 'ic-sm')}<span>${esc(q)}</span></button>`).join('')}
-    <p>Or write a payment, a split, a transfer, a budget or a goal. A bank message works too, and so does the microphone on your keyboard.</p></div>`;
+  const gu = speaks(), some = ideas({ ...askContext(), gu }), list = gu ? some : [...some.slice(0, 3), ...(brain.ready() ? [samples(true)[some.length % 2]] : some.slice(3))];
+  return `<div class="e-idle">${list.map(ideaHTML).join('')}
+    <p>${gu ? 'Athva payment, bhag, budget ke goal lakho. English ke Gujarati, banne chale.' : 'Or write a payment, a split, a budget or a goal, in English or Gujarati. A bank message works too.'}</p></div>`;
 }
 function previewHTML() {
   if (!draft.trim()) return idleHTML();
@@ -250,7 +336,7 @@ export function entryHTML() {
     <div id="entry-preview">${previewHTML()}</div><p class="sr" role="status" id="entry-say">${esc(spoken())}</p></section>`;
 }
 function spoken() {
-  if (answer) return `${answer.title}: ${answer.words ?? fmtMoney(answer.figure, answer.currency || hooks.cur())}. ${answer.note || ''}`;
+  if (answer) return `${answer.title}: ${answer.words ?? fmtMoney(answer.figure, answer.currency || hooks.cur())}. ${answer.note || ''} ${(answer.say || []).join(' ')}`;
   if (!items.length) return draft.trim() ? hint : '';
   return items.map((it) => { const d = describe(it); return `${d.title} ${d.amount}`.replace(/<[^>]+>/g, ''); }).join(', ');
 }
@@ -269,16 +355,18 @@ function repaint() {
 
 function grow(el) { el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 180) + 'px'; }
 function write(text, { focus = true } = {}) {
-  draft = text; clearTimeout(timer);
+  if (answer) before = frame;
+  draft = text; clearTimeout(timer); others = false;
   const t = $('#entry-text');
   if (t) { t.value = text; grow(t); if (focus) { t.focus({ preventScroll: true }); t.setSelectionRange(text.length, text.length); } else t.blur(); }
   parse(); repaint();
 }
-function reset() { chosen.clear(); fixes.clear(); draft = ''; items = []; answer = null; kind = 'empty'; const t = $('#entry-text'); if (t) { t.value = ''; grow(t); } repaint(); }
+function reset() { if (answer) before = frame; others = false; chosen.clear(); fixes.clear(); draft = ''; items = []; answer = null; kind = 'empty'; const t = $('#entry-text'); if (t) { t.value = ''; grow(t); } repaint(); }
 
 function addAll() {
   const active = items.filter((i) => !i.off || i.kind === 'budget');
   if (!active.length) return;
+  spokenIn(); before = null;
   const undo = []; // the steps back, newest first
   let text = '';
   draft = ''; items = []; answer = null; chosen.clear(); fixes.clear(); // the card empties itself while the rows are saved
@@ -333,10 +421,12 @@ async function paste() {
 
 export function initEntry(h) {
   hooks = { ...hooks, ...h };
+  // the network is fetched once the screen is up, so the app opens as fast as before
+  setTimeout(() => brain.load().then(() => { if (draft.trim()) { parse(); repaint(); } }).catch((err) => console.error('The language part did not load', err)), 700);
   document.addEventListener('input', (e) => {
     if (e.target.id !== 'entry-text') return;
-    draft = e.target.value;
-    if (!draft.trim()) { chosen.clear(); fixes.clear(); }
+    draft = e.target.value; others = false; brain.load();
+    if (!draft.trim()) { if (answer) before = frame; chosen.clear(); fixes.clear(); }
     grow(e.target);
     clearTimeout(timer);
     timer = setTimeout(() => { parse(); repaint(); }, 120);
@@ -348,9 +438,11 @@ export function initEntry(h) {
     if (kind === 'sms' || /\n/.test(e.target.value)) return; // pasted messages keep their line breaks
     e.preventDefault();
     clearTimeout(timer); draft = e.target.value; parse(); repaint();
-    if (answer) e.target.blur(); else addAll(); // an answer is already there: the keyboard makes room for it
+    if (answer) { spokenIn(); e.target.blur(); setTimeout(bring, 60); } else addAll(); // an answer is already there: the keyboard makes room for it
   });
-  document.addEventListener('focusin', (e) => { if (e.target.id === 'entry-text') { grow(e.target); if (!draft.trim()) repaint(); } });
+  document.addEventListener('focusin', (e) => { if (e.target.id === 'entry-text') { grow(e.target); brain.load(); if (!draft.trim()) repaint(); else if (answer) { before = frame; back = true; } } });
+  // coming back to an answered question selects it, so the next one takes its place; a second tap puts the cursor in it
+  document.addEventListener('click', (e) => { if (e.target.id === 'entry-text') { if (back && answer) e.target.setSelectionRange(0, e.target.value.length); back = false; } });
   // a tap on a suggestion must not take the focus away first, or the suggestions would be gone before the tap counts
   document.addEventListener('mousedown', (e) => { if (e.target.closest?.('.e-idle button, .e-sugg button')) e.preventDefault(); });
   document.addEventListener('change', (e) => {
@@ -368,7 +460,11 @@ export function initEntry(h) {
     if (a === 'add') addAll();
     else if (a === 'clear') { reset(); $('#entry-text')?.focus(); }
     else if (a === 'paste') paste();
-    else if (a === 'ask') write(b.dataset.q, { focus: false });
+    else if (a === 'ask') { write(b.dataset.q, { focus: false }); setTimeout(bring, 60); }
+    else if (a === 'wrong') { others = true; repaint(); }
+    else if (a === 'meant') { remember(b.dataset.q); others = false; parse(); repaint(); hooks.toast(frame?.gu ? 'Yaad rahese' : 'I will remember that'); }
+    else if (a === 'teach') { const t = answer?.act; if (!t) return; const key = normalise(t.word), was = store.merchants[`${key}|Expense`]; if (!key) return; const gu = frame?.gu; store.learnMerchant(key, 'Expense', t.category); reset(); hooks.toast(`${t.word} = ${t.category}`, { label: 'Undo', fn: () => { store.learnMerchant(key, 'Expense', was || null); hooks.toast(gu ? 'Pachhu lidhu' : 'Undone'); } }); }
+    else if (a === 'forget') { const was = store.settings.brain; store.setSetting('brain', { ...was, said: [] }); parse(); repaint(); hooks.toast('Corrections forgotten', { label: 'Undo', fn: () => { store.setSetting('brain', was); parse(); repaint(); } }); }
     else if (a === 'fill') write(b.dataset.q);
     else if (a === 'type') { fixes.set(i, { ...fixes.get(i), type: items[i].type === 'Expense' ? 'Income' : 'Expense' }); parse(); repaint(); }
     else if (a === 'once') { fixes.set(i, { ...fixes.get(i), once: true }); parse(); repaint(); }

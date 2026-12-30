@@ -1,7 +1,7 @@
 // Offline support: cache the app shell, serve it first, refresh in the background.
-const VERSION = 'et-v21';
+const VERSION = 'et-v22';
 const SHELL = [
-  './', './index.html', './app.css', './app.js', './store.js', './analytics.js', './charts.js', './insight.js', './insightui.js', './icons.js', './categorize.js', './quick.js', './entry.js', './ask.js', './owed.js', './importui.js', './statement.js', './reader.js', './sheets.js', './rates.js', './receipts.js', './xlsx.js', './schema.js', './vault.js', './prepaint.js', './catstyle.js', './motion.js', './nav.js', './glass.js',
+  './', './index.html', './app.css', './app.js', './store.js', './analytics.js', './charts.js', './insight.js', './insightui.js', './icons.js', './categorize.js', './quick.js', './entry.js', './ask.js', './think.js', './brain.js', './brain-model.js', './owed.js', './importui.js', './statement.js', './reader.js', './sheets.js', './rates.js', './receipts.js', './xlsx.js', './schema.js', './vault.js', './prepaint.js', './catstyle.js', './motion.js', './nav.js', './glass.js',
   './inter-400.woff', './inter-500.woff', './inter-600.woff', './inter-700.woff',
   './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png',
 ];
