@@ -67,7 +67,7 @@ function guessFromData(rows) {
     return {
       idLike,
       dates: cells.filter(dateLike).length / n,
-      nums: cells.filter((x) => /^[-−(]?[₹€$£]?\s?[\d.,]+\s?(cr|dr)?\)?-?$/i.test(x) && /\d/.test(x) && !dateLike(x)).length / n,
+      nums: cells.filter((x) => /^[-−(]?(?:[₹€$£]|rs\.?|inr|usd|cad|eur|gbp)?\s?[\d.,]+\s?(cr|dr)?\)?-?$/i.test(x) && /\d/.test(x) && !dateLike(x)).length / n,
       len: cells.reduce((a, x) => a + x.replace(/[\d.,\-\/ ]/g, '').length, 0) / n,
       count: cells.length,
     };
@@ -129,15 +129,17 @@ export function amountOf(cell) {
   return { v: neg ? -Math.abs(v) : v, tag };
 }
 
-function guessDayFirst(dateCells, localeRegion) {
+// 01/05: 1 May or 5 January? A day above 12 settles it, then the order of the list; if neither does, the currency decides
+// (dollar banks write the month first) and the person is told, with a button to swap.
+function guessDayFirst(dateCells, currency) {
   const parts = [];
   for (const c of dateCells) {
     const m = String(c ?? '').trim().match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})/);
-    if (m) parts.push([+m[1], +m[2]]);
+    if (m) parts.push([+m[1], +m[2], m[0]]);
   }
-  if (!parts.length) return true;
-  if (parts.some(([a]) => a > 12)) return true;
-  if (parts.some(([, b]) => b > 12)) return false;
+  if (!parts.some(([a, b]) => a !== b)) return { dayFirst: true, sure: true };
+  if (parts.some(([a]) => a > 12)) return { dayFirst: true, sure: true };
+  if (parts.some(([, b]) => b > 12)) return { dayFirst: false, sure: true };
   // both readings possible: the one that keeps the list in date order is almost certainly right
   const inversions = (f) => {
     let dir = 0, bad = 0, prev = null;
@@ -149,8 +151,8 @@ function guessDayFirst(dateCells, localeRegion) {
     return bad;
   };
   const dayFirstBad = inversions(true), monthFirstBad = inversions(false);
-  if (dayFirstBad !== monthFirstBad) return dayFirstBad < monthFirstBad;
-  return localeRegion !== 'US';
+  if (dayFirstBad !== monthFirstBad) return { dayFirst: dayFirstBad < monthFirstBad, sure: true };
+  return { dayFirst: !['USD', 'CAD'].includes(currency), sure: false, sample: parts.find(([a, b]) => a !== b)[2] };
 }
 
 function currencyOf(blocks) {
@@ -171,7 +173,7 @@ const SUMMARY_WORDS = /^(opening|closing|brought forward|carried forward|b\/f|c\
 // ------------------------------------------------------------------ main entry
 
 // rows: string[][]  →  { ok, rows, summary, notes, mapping, … }
-export function analyse(table, { defaultCurrency = 'EUR', mapping: forced = null, region = null, hint = '' } = {}) {
+export function analyse(table, { defaultCurrency = 'EUR', mapping: forced = null, home = null, hint = '' } = {}) {
   const rows = table.map((r) => r.map((c) => String(c ?? '').replace(/\u00a0/g, ' ').trim()));
   const found = forced ? { index: forced.headerIndex ?? findHeader(rows)?.index ?? 0, mapping: forced } : findHeader(rows);
   let mapping, headerIndex, confident = true;
@@ -190,9 +192,10 @@ export function analyse(table, { defaultCurrency = 'EUR', mapping: forced = null
   }
 
   const cellAt = (r, i) => (i >= 0 && i < r.length ? r[i] : '');
-  const dayFirst = forced?.dayFirst ?? guessDayFirst(body.map((r) => cellAt(r, m.date)).filter(dateLike), region);
   const headerBlock = [hint, ...rows.slice(0, headerIndex + 1).flat()];
   const currency = forced?.currency || currencyOf(headerBlock) || null;
+  const dates = guessDayFirst(body.map((r) => cellAt(r, m.date)).filter(dateLike), currency || home || defaultCurrency);
+  const dayFirst = forced?.dayFirst ?? dates.dayFirst;
 
   // ---- walk the rows
   const items = [];
@@ -281,24 +284,33 @@ export function analyse(table, { defaultCurrency = 'EUR', mapping: forced = null
     ordered = [...items].reverse();
   }
 
-  let verified = 0, bad = 0;
-  ordered.forEach((it, i) => {
+  // Every row since the last printed balance is added up and compared with the next one. Many banks print it once a day, so a
+  // group of rows can share one balance. Rows that cannot be compared are counted, and never called checked.
+  let from = opening, group = [];
+  const plus = (x) => (x.type === 'Income' ? x.amount : -x.amount);
+  const open = [];   // groups of several rows that did not fit
+  let together = 0;  // and those that did
+  for (const it of ordered) {
     it.check = 'none';
-    if (!hasBalance || it.bal === null) return;
-    if (i === 0) {
-      it.check = 'first';
-      if (it.type) opening = opening ?? round2(it.bal - (it.type === 'Income' ? it.amount : -it.amount));
-      return;
+    if (!hasBalance) continue;
+    group.push(it);
+    if (it.bal === null) continue;
+    const delta = from === null ? null : round2(it.bal - from);
+    if (group.length === 1) {
+      const fits = delta !== null && Math.abs(Math.abs(delta) - it.amount) < 0.011 && (it.type === null || (delta >= 0) === (it.type === 'Income'));
+      if (fits) { it.check = 'ok'; if (it.type === null) { it.type = delta >= 0 ? 'Income' : 'Expense'; it.typeSrc = 'balance'; } }
+      else if (it === ordered[0]) it.check = 'first'; // nothing before it to compare with
+      else it.check = 'bad';
+    } else if (delta !== null && group.every((x) => x.type)) {
+      if (Math.abs(round2(group.reduce((a, x) => a + plus(x), 0)) - delta) < 0.011) { for (const x of group) x.check = 'ok'; together++; }
+      else open.push(group);
     }
-    const prev = ordered[i - 1];
-    if (prev.bal === null) return;
-    const delta = round2(it.bal - prev.bal);
-    const fits = Math.abs(Math.abs(delta) - it.amount) < 0.011;
-    if (fits && (it.type === null || (delta >= 0) === (it.type === 'Income'))) {
-      it.check = 'ok'; verified++;
-      if (it.type === null) { it.type = delta >= 0 ? 'Income' : 'Expense'; it.typeSrc = 'balance'; }
-    } else { it.check = 'bad'; bad++; }
-  });
+    from = it.bal; group = [];
+  }
+  if (together > open.length) for (const g of open) for (const x of g) x.check = 'bad'; // this bank does add up day by day, so these do not
+  const first = ordered[0];
+  if (hasBalance && opening === null && first.bal !== null && first.type) opening = round2(first.bal - plus(first));
+  const verified = ordered.filter((x) => x.check === 'ok').length, bad = ordered.filter((x) => x.check === 'bad').length, loose = hasBalance ? ordered.filter((x) => x.check === 'none').length : 0;
   // anything still without a direction: negative numbers are spending; with no negatives at all, assume spending (card statements)
   const anyNegative = ordered.some((x) => x.negative);
   const guessed = ordered.some((x) => x.type === null);
@@ -323,11 +335,11 @@ export function analyse(table, { defaultCurrency = 'EUR', mapping: forced = null
   out.sort((a, b) => (a.date === b.date ? (a.time || '') < (b.time || '') ? -1 : (a.time || '') > (b.time || '') ? 1 : a.i - b.i : a.date < b.date ? -1 : 1));
 
   const sum = (t) => round2(out.filter((x) => x.type === t).reduce((a, x) => a + x.amount, 0));
-  const status = !hasBalance ? 'unchecked' : bad === 0 ? 'verified' : 'partial';
+  const status = !hasBalance ? 'unchecked' : bad ? 'partial' : loose ? 'some' : 'verified';
   const summary = {
     count: out.length, from: dateFirst.reduce((a, b) => (a < b ? a : b)), to: dateFirst.reduce((a, b) => (a > b ? a : b)),
     expenses: sum('Expense'), income: sum('Income'), opening, closing,
-    status, verified, bad, hasBalance, typeGuessed: guessed, descending,
+    status, verified, bad, loose, firstOpen: first.check === 'first', hasBalance, typeGuessed: guessed, descending, dateSample: dates.sample || null,
   };
   const notes = [];
   if (!currency) notes.push('The statement does not say which currency it is in.');
@@ -495,12 +507,13 @@ export function isOwnExport(headers) {
 // Marks rows that are already in the ledger.
 //  'same'   the bank's reference number matches, the very same payment
 //  'likely' no reference to compare, but same day, amount and direction and a shared word in the name
+//  'near'   the same, but up to three days apart: banks often book later than you paid, or the app added it on its due day
 //  'maybe'  no reference to compare, same day, amount and direction only (perhaps typed in by hand)
 // When both sides carry a reference and the references differ, they are two different payments, however alike they look.
 const nameWords = (s) => new Set(String(s || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2));
 const shareWord = (a, b) => { const A = nameWords(a), B = nameWords(b); for (const w of A) if (B.has(w)) return true; return false; };
 
-export function markDuplicates(rows, existing) {
+export function markDuplicates(rows, existing, { auto = () => false } = {}) {
   const cents = (x) => Math.round(x * 100);
   const used = new Set();
   const byRef = new Map(), byDay = new Map();
@@ -526,6 +539,15 @@ export function markDuplicates(rows, existing) {
     const t = named || list[0];
     used.add(t);
     if (named) { r.dup = 'likely'; likely++; } else { r.dup = 'maybe'; possible++; }
+  }
+  // last, a few days apart: only with a shared word in the name, or when the app itself added it for a recurring rule
+  const byAmount = new Map(), days = (a, b) => Math.abs(new Date(a + 'T12:00') - new Date(b + 'T12:00')) / 86400000;
+  for (const t of existing) if (!used.has(t)) { const k = `${t.currency}|${t.type}|${cents(t.amount)}`; (byAmount.get(k) || byAmount.set(k, []).get(k)).push(t); }
+  for (const r of rows) {
+    if (r.dup) continue;
+    const t = (byAmount.get(`${r.currency}|${r.type}|${cents(r.amount)}`) || []).filter((x) => !used.has(x) && !(x.ref && r.ref) && days(x.date, r.date) <= 3.1 && (shareWord(x.desc, r.desc) || shareWord(x.desc, r.raw) || auto(x)))
+      .sort((a, b) => days(a.date, r.date) - days(b.date, r.date))[0];
+    if (t) { used.add(t); r.dup = 'near'; r.apart = Math.round(days(t.date, r.date)); possible++; }
   }
   return { exact, likely, possible };
 }

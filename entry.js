@@ -1,52 +1,72 @@
-// The "Add by typing" card on Home: type a few words or paste a bank SMS, see what was understood, tap Add.
-import { store, todayISO } from './store.js';
-import { icon } from './icons.js';
-import { fmtMoney, fmtDay } from './analytics.js';
-import { buildIndex } from './categorize.js';
-import { readText } from './quick.js';
+// The box on Month. Type, paste or dictate, and it works out what you mean: payments to add, a bank message, a transfer, a
+// budget, a goal, or a question about your money. What it understood shows underneath, and every part can be tapped to change.
+import { store, todayISO, parseISODate } from './store.js';
+import { icon, iconFill } from './icons.js';
+import { fmtMoney, fmtDay, fmtRound, goalPlans, goalProgress, upcomingBills } from './analytics.js';
+import { buildIndex, normalise } from './categorize.js';
+import { readText, classify } from './quick.js';
+import { ask, ideas } from './ask.js';
 import { markDuplicates } from './statement.js';
-import { repayPlan } from './owed.js';
+import { repayPlan, owes, groupPeople } from './owed.js';
+import { catIcon, catStyle } from './catstyle.js';
 
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const $ = (sel, root = document) => root.querySelector(sel);
 
 let draft = '';
 let items = [];
+let answer = null; // set while the text is a question
 let kind = 'empty';
 let hint = '';
-let hooks = { toast: () => {}, edit: () => {} };
-let idx = null, idxKey = '';
+let hooks = { toast: () => {}, edit: () => {}, ledger: () => [], cur: () => 'INR', insights: () => null, show: () => {}, go: () => {}, moneyHTML: fmtMoney };
+let idx = null, idxKey = '', names = null;
 let timer = null;
 const chosen = new Map(); // category picked by hand, kept while the words are edited
+const fixes = new Map();  // the same for the other parts of an entry: type, day, account, and whether it repeats
 
 const dollarFirst = () => ['USD', 'CAD'].includes(store.settings.currency);
 
 function index() {
-  const key = `${store.transactions.length}:${Object.keys(store.merchants).length}`;
-  if (!idx || key !== idxKey) { idx = buildIndex(store.transactions, store.merchants); idxKey = key; }
+  const key = `${store.transactions.length}:${Object.keys(store.merchants).length}:${store.settings.currency}`;
+  if (!idx || key !== idxKey) { idx = buildIndex(store.transactions, store.merchants); idxKey = key; names = null; }
   return idx;
 }
 
 function context() {
-  return { today: todayISO(), currency: store.settings.currency, dayFirst: !dollarFirst(), categories: store.categories, index: index() };
+  return { today: todayISO(), currency: store.settings.currency, dayFirst: !dollarFirst(), categories: store.categories, index: index(), accounts: store.accounts };
+}
+
+// What a question can be about. Worked out only when it is asked for.
+function askContext() {
+  const once = (f) => { let v, done = false; return () => (done ? v : ((done = true), (v = f()))); };
+  const ins = once(() => hooks.insights()), goals = once(() => goalProgress(store.goals, store.transactions)), items = once(() => hooks.ledger()), accounts = once(() => store.accounts.map((a) => ({ ...a, balance: store.accountBalance(a.id) })));
+  return {
+    today: todayISO(), currency: hooks.cur(), categories: store.categories,
+    get items() { return items(); }, get goals() { return goals(); }, get accounts() { return accounts(); },
+    people: () => groupPeople(store.owed), budgets: () => ins().budgets,
+    upcoming: () => upcomingBills(store.rules).filter((b) => b.rule.currency === hooks.cur()).map((b) => ({ name: b.rule.desc || b.rule.category, category: b.rule.category, amount: b.rule.amount, type: b.rule.type, due: b.due })),
+    safe: () => { const f = ins().forecast; return !f || f.safePerDay === null ? { perDay: null } : { perDay: f.safePerDay, left: f.safePerDay * (f.daysLeft + 1), days: f.daysLeft + 1, basis: f.basis === 'budgets' ? 'in your budgets' : 'to match your usual month' }; },
+  };
 }
 
 function parse() {
   try { read(); } catch (err) {
     console.error('Could not read the words', err);
-    kind = 'none'; items = [];
-    hint = 'I could not make sense of that. Try something short like "chai 20", or paste the whole bank message.';
+    kind = 'none'; items = []; answer = null;
+    hint = 'I could not make sense of that. Try fewer words, or paste the whole bank message.';
   }
 }
 
 function read() {
+  answer = draft.trim() ? ask(draft, askContext()) : null;
+  if (answer) { kind = 'ask'; items = []; hint = ''; return; }
   const r = readText(draft, context());
   kind = r.kind;
   hint = r.hint || '';
   items = r.items;
   if (kind === 'sms') {
     const rows = items.filter((i) => i.kind === 'tx');
-    markDuplicates(rows, store.transactions);
+    markDuplicates(rows, store.transactions, { auto: (t) => store.fromRule(t) });
     const seen = new Set();
     for (const it of rows) {
       if (!it.ref) continue;
@@ -56,123 +76,259 @@ function read() {
     }
     for (const it of rows) if (it.dup) { it.off = true; it.dupNote = it.dup === 'same' ? 'Already in your list' : it.dup === 'twice' ? 'Same message as one above' : 'Looks like one you already have'; }
   }
-  for (const it of items) {
+  items.forEach((it, i) => {
+    const f = fixes.get(i);
+    if (it.kind === 'tx') {
+      if (f?.type && f.type !== it.type) { it.type = f.type; classify(it, context()); it.unsure = true; }
+      if (f?.date) it.date = f.date;
+      if (f?.once) it.repeat = null;
+      const last = store.settings.lastAccount;
+      it.account = f && 'account' in f ? f.account : it.account || (store.accounts.some((a) => a.id === last && a.currency === it.currency) ? last : null);
+    }
     const pick = it.kind === 'tx' && it.key ? chosen.get(`${it.type}|${it.key}`) : null;
     if (pick && store.categoryNames(it.type).includes(pick)) { it.category = pick; it.unsure = false; it.touched = true; }
-  }
-  for (const it of items) {
-    if (it.kind !== 'repay') continue;
-    const plan = repayPlan(store.owed, it.repay.person, it.amount, it.currency);
-    it.outstanding = plan.outstanding; it.leftover = plan.leftover;
-    if (!plan.parts.length) { it.off = true; it.locked = true; it.problem = `${it.repay.person} does not owe you anything yet.`; }
-  }
+    if (it.kind === 'repay') {
+      const plan = repayPlan(store.owed, it.repay.person, it.amount, it.currency);
+      it.outstanding = plan.outstanding; it.leftover = plan.leftover;
+      if (!plan.parts.length) { it.off = true; it.locked = true; it.problem = `${it.repay.person} does not owe you anything yet.`; }
+    }
+    if (it.kind === 'transfer') {
+      const from = store.accounts.find((a) => a.id === it.from), to = store.accounts.find((a) => a.id === it.to);
+      it.ends = [from, to];
+      if (from.currency !== to.currency) { it.arrives = store.inCurrency(it.amount, from.currency, to.currency); if (!it.arrives) { it.off = true; it.locked = true; it.problem = 'These accounts use different currencies. Move the money in Plan, where you can fill in both amounts.'; } }
+    }
+  });
 }
 
 function dayLabel(date) {
   const today = todayISO();
   if (date === today) return 'Today';
-  const y = new Date(today + 'T00:00'); y.setDate(y.getDate() - 1);
-  if (date === `${y.getFullYear()}-${String(y.getMonth() + 1).padStart(2, '0')}-${String(y.getDate()).padStart(2, '0')}`) return 'Yesterday';
+  const diff = Math.round((parseISODate(date) - parseISODate(today)) / 86400000);
+  if (diff === -1) return 'Yesterday';
+  if (diff === 1) return 'Tomorrow';
   return fmtDay(date) + (date.slice(0, 4) !== today.slice(0, 4) ? ' ' + date.slice(0, 4) : '');
 }
 
-function itemHTML(it, i) {
+// ------------------------------------------------------------------ what it understood
+const accountName = (id) => store.accounts.find((a) => a.id === id)?.name;
+function chipsHTML(it, i) {
+  if (it.kind !== 'tx') return '';
+  const cats = store.categoryNames(it.type), catList = cats.includes(it.category) || !it.category ? cats : [...cats, it.category], out = it.type === 'Expense', accs = store.accounts;
+  return `<div class="e-chips">
+    <span class="select-wrap e-chip cat ${it.unsure ? 'guess' : ''}" style="${catStyle(it.category)}"><i class="dot" aria-hidden="true"></i>${esc(it.category || 'Choose')}${icon('chevD', 'ic-sm')}<select data-e="cat" data-i="${i}" aria-label="Category">${catList.map((n) => `<option value="${esc(n)}" ${n === it.category ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></span>
+    <span class="select-wrap e-chip">${icon('calendar', 'ic-sm')}${esc(dayLabel(it.date))}<input type="date" data-e="date" data-i="${i}" value="${it.date}" aria-label="Date"></span>
+    ${it.lentTo ? '' : `<button type="button" class="e-chip" data-e="type" data-i="${i}" aria-label="${out ? 'Money out. Tap to make it money in' : 'Money in. Tap to make it money out'}">${icon(out ? 'arrowOut' : 'arrowIn', 'ic-sm')}${out ? 'Out' : 'In'}</button>`}
+    ${accs.length ? `<span class="select-wrap e-chip">${icon('card', 'ic-sm')}${esc(accountName(it.account) || 'No account')}<select data-e="account" data-i="${i}" aria-label="Account"><option value="">No account</option>${accs.map((a) => `<option value="${a.id}" ${a.id === it.account ? 'selected' : ''}>${esc(a.name)} (${a.currency})</option>`).join('')}</select></span>` : ''}
+    ${it.repeat ? `<button type="button" class="e-chip on" data-e="once" data-i="${i}" aria-label="Repeats every ${it.repeat === 'Weekly' ? 'week' : 'month'}. Tap to add it only once">${icon('refresh', 'ic-sm')}Every ${it.repeat === 'Weekly' ? 'week' : 'month'}${icon('x', 'ic-sm')}</button>` : ''}
+    ${(it.tags || []).map((x) => `<span class="e-chip still">#${esc(x)}</span>`).join('')}</div>`;
+}
+
+function describe(it) {
+  const money = (v, c = it.currency) => fmtMoney(v, c), notes = [];
+  if (it.kind === 'transfer') {
+    const [from, to] = it.ends;
+    if (!it.problem) notes.push(`${esc(from.name)} will hold ${money(store.accountBalance(from.id) - it.amount)}${it.arrives ? `, and ${money(it.arrives, to.currency)} arrives` : ''}`);
+    return { title: `${esc(from.name)} to ${esc(to.name)}`, amount: money(it.amount), notes };
+  }
+  if (it.kind === 'budget') {
+    const cat = store.categories.find((c) => c.type === 'Expense' && c.name === it.category), was = cat?.budget > 0 ? money(cat.budget, cat.budgetCurrency) : null, spent = hooks.insights()?.summary.expenseByCategory.find((x) => x.name === it.category)?.total || 0;
+    notes.push([was ? `Was ${was}` : it.off ? 'There is no budget to remove' : 'New budget', `${fmtRound(spent, it.currency)} spent so far this month`].join('. '));
+    return { title: `${esc(it.category)} budget`, amount: it.off ? 'None' : `${money(it.amount)}<small> a month</small>`, notes };
+  }
+  if (it.kind === 'goal') {
+    const id = 'draft', p = goalPlans([...store.goals, { id, name: it.name, target: it.amount, currency: it.currency, deadline: it.deadline, startDate: todayISO().slice(0, 8) + '01', opening: 0, income: [], createdAt: Date.now() }], store.transactions).get(id);
+    notes.push(it.deadline ? `By ${esc(fmtDay(it.deadline))} ${it.deadline.slice(0, 4)}` : 'No deadline. Add “by June” to get a monthly plan.');
+    if (it.deadline && p.needSave > 0) notes.push(`About ${fmtRound(p.needSave, it.currency)} a month.${!p.hasHistory && !p.projectedSave ? '' : p.enough ? ' You usually keep enough for that.' : p.projectedSave > 1 ? ` At your usual pace there is about ${fmtRound(p.projectedSave, it.currency)} a month for it.` : ' At your usual pace nothing is left over for it yet.'}`);
+    else if (p.detail) notes.push(esc(p.detail));
+    return { title: esc(it.name), amount: money(it.amount), notes };
+  }
+  if (it.kind === 'debt') { notes.push(`${esc(it.owe[0].person)} owes you ${money(it.owe[0].amount)}. Nothing is added to your spending.`); return { title: `${esc(it.owe[0].person)} owes you`, amount: money(it.amount), notes }; }
+  if (it.kind === 'repay') { if (!it.problem) notes.push(`Marks off what ${esc(it.repay.person)} owes you and adds it to Money in${it.leftover > 0.004 ? `. ${money(it.leftover)} more than they owed is left out` : ` (${money(it.outstanding)} outstanding)`}`); return { title: `${esc(it.repay.person)} paid you back`, amount: money(it.amount), notes }; }
   const out = it.type === 'Expense';
-  const names = store.categoryNames(it.type);
-  const catList = names.includes(it.category) || !it.category ? names : [...names, it.category];
-  const pill = it.kind === 'tx'
-    ? `<span class="select-wrap e-cat ${it.unsure ? 'check' : ''}">${esc(it.category || 'Choose')}${icon('chevD', 'ic-sm')}<select data-e="cat" data-i="${i}" aria-label="Category">${catList.map((n) => `<option value="${esc(n)}" ${n === it.category ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></span>`
-    : '';
-  const notes = [];
-  if (it.kind === 'debt') notes.push(`${esc(it.owe[0].person)} owes you ${fmtMoney(it.owe[0].amount, it.currency)}. Nothing is added to your spending.`);
-  else if (it.kind === 'repay') notes.push(it.problem ? esc(it.problem) : `Marks off what ${esc(it.repay.person)} owes you and adds it to Money in${it.leftover > 0.004 ? `. ${fmtMoney(it.leftover, it.currency)} more than they owed is left out` : ` (${fmtMoney(it.outstanding, it.currency)} outstanding)`}`);
-  else for (const o of it.owe || []) notes.push(`${esc(o.person)} owes you ${fmtMoney(o.amount, it.currency)}`);
+  if (it.sum) notes.push(`${esc(it.sum)} = ${money(it.amount)}`);
+  for (const o of it.owe || []) notes.push(`${esc(o.person)} ${owes(o.person)} you ${money(o.amount)}${o.each ? ` (${money(o.each)} each)` : ''}`);
+  const acc = store.accounts.find((a) => a.id === it.account);
+  if (acc && acc.currency !== it.currency) { const v = store.inCurrency(it.amount, it.currency, acc.currency); notes.push(v ? `About ${money(v, acc.currency)} from ${esc(acc.name)}` : `Tap More details to fill in what ${esc(acc.name)} was charged`); }
+  return { title: esc(it.name || (out ? 'Spending' : 'Money in')), amount: `${out ? '−' : '+'}${money(it.amount)}`, in: !out, notes };
+}
+
+function itemHTML(it, i) {
+  const d = describe(it), notes = [...d.notes];
+  if (it.problem) notes.push(esc(it.problem));
   if (it.dupNote) notes.push(esc(it.dupNote));
-  const title = it.kind === 'repay' ? `${esc(it.repay.person)} paid you back` : it.kind === 'debt' ? `${esc(it.owe[0].person)} owes you` : esc(it.name || (out ? 'Spending' : 'Money in'));
-  const amt = it.kind === 'tx' ? `<span class="e-amt ${out ? '' : 'in'}">${out ? '−' : '+'}${fmtMoney(it.amount, it.currency)}</span>` : `<span class="e-amt">${fmtMoney(it.amount, it.currency)}</span>`;
+  if (it.tip) notes.push(esc(it.tip));
   return `<div class="e-item ${it.off ? 'off' : ''}">
     <div class="e-main">
-      <div class="e-top"><span class="e-name">${title}</span>${amt}</div>
-      <div class="e-sub">${pill}${pill ? '<span class="dot-sep"></span>' : ''}<span>${esc(dayLabel(it.date))}</span></div>
+      <div class="e-top"><span class="e-name">${d.title}</span><span class="e-amt ${d.in ? 'in' : ''}">${d.amount}</span></div>
+      ${chipsHTML(it, i)}
       ${notes.length ? `<div class="e-note ${it.problem ? 'bad' : ''}">${notes.join('<br>')}</div>` : ''}
+      ${it.dupNote && !it.locked ? `<button class="e-link" data-e="force" data-i="${i}">${it.off ? 'Add anyway' : 'Skip'}</button>` : ''}
     </div>
-    ${it.dupNote && !it.locked ? `<button class="e-link" data-e="force" data-i="${i}">${it.off ? 'Add anyway' : 'Skip'}</button>` : ''}
-    <button class="e-x" data-e="drop" data-i="${i}" aria-label="Remove">${icon('x')}</button>
+    ${items.length > 1 ? `<button class="e-x" data-e="drop" data-i="${i}" aria-label="Remove">${icon('x')}</button>` : ''}
   </div>`;
 }
 
+// ------------------------------------------------------------------ an answer
+function answerHTML(a) {
+  const top = Math.max(...a.bars.map((b) => b.value), 1), big = a.bars.reduce((m, b, i) => (b.value > a.bars[m].value ? i : m), 0), many = a.bars.length > 14, marked = a.bars.filter((b) => b.on).length;
+  const tag = (b, i) => b.value > 0 && (a.bars.length === 2 || (marked === 1 ? b.on : i === big)); // one number on the bars, not all of them
+  const bars = a.bars.length > 1 && a.bars.some((b) => b.value > 0) ? `<div class="e-bars ${many ? 'many' : ''}" aria-hidden="true">${a.bars.map((b, i) => `<div class="${b.on ? 'on' : ''}"><u>${tag(b, i) ? esc(short(b.value)) : ''}</u><i style="--v:${(b.value / top).toFixed(3)}"></i><span>${esc(b.label)}</span></div>`).join('')}</div>` : '';
+  const row = (r) => { const body = `${r.category ? `<span class="tl sm" style="${catStyle(r.category)}">${iconFill(catIcon(r.category))}</span>` : ''}<span class="grow"><b>${esc(r.name)}</b>${r.sub ? `<span>${esc(r.sub)}</span>` : ''}</span><span class="num">${esc(r.amount)}</span>`; return r.tx ? `<button type="button" class="e-row" data-action="edit" data-id="${esc(r.tx)}">${body}</button>` : r.ask ? `<button type="button" class="e-row" data-e="ask" data-q="${esc(r.ask)}">${body}</button>` : `<div class="e-row">${body}</div>`; };
+  const next = [...(a.more ? [`<button type="button" class="e-ask lead" data-e="more-of">${esc(a.more.label)}</button>`] : []), ...a.next.map((n) => `<button type="button" class="e-ask" data-e="ask" data-q="${esc(n.q)}">${esc(n.label)}</button>`)];
+  return `<div class="e-ans"><p class="lc-label">${esc(a.title)}</p><p class="lc-fig num ${a.tone === 'bad' ? 'warn' : a.tone === 'good' ? 'pos' : ''}">${a.words !== undefined ? `<span class="words">${esc(a.words)}</span>` : hooks.moneyHTML(a.figure, a.currency || hooks.cur())}</p>${a.note ? `<p class="lc-note">${esc(a.note)}</p>` : ''}
+    ${a.bar !== undefined ? `<div class="meter ${a.bar > 1 ? 'over' : ''}"><i style="width:${(Math.max(0, Math.min(a.bar, 1)) * 100).toFixed(1)}%"></i></div>` : ''}${bars}${a.rows.length ? `<div class="e-rows">${a.rows.map(row).join('')}</div>` : ''}${next.length ? `<div class="e-next">${next.join('')}</div>` : ''}</div>`;
+}
+const short = (v) => (v >= 1e5 ? `${Math.round(v / 1e3)}k` : v >= 1e3 ? `${(v / 1e3).toFixed(1).replace(/\.0$/, '')}k` : String(Math.round(v)));
+
+// ------------------------------------------------------------------ finishing your words
+// Names from your own entries that start with what is being typed; one that always costs the same brings its amount along.
+function payees() {
+  index();
+  if (names) return names;
+  const by = new Map(), cur = store.settings.currency;
+  for (const t of [...store.transactions].sort((a, b) => (a.date < b.date ? -1 : 1))) {
+    if (!t.desc || t.currency !== cur || /^(?:paid back by|lent to|borrowed from)\b/i.test(t.desc)) continue;
+    const k = normalise(t.desc) || t.desc.toLowerCase(), p = by.get(k) || { name: t.desc, count: 0, recent: [] };
+    p.name = t.desc; p.count += 1; p.recent = [...p.recent.slice(-2), t.amount]; by.set(k, p);
+  }
+  names = [...by.values()].map((p) => ({ name: p.name, count: p.count, usual: p.recent.length >= 2 && p.recent.every((a) => Math.abs(a - p.recent[0]) < 0.005) ? p.recent[0] : null })).sort((a, b) => b.count - a.count);
+  return names;
+}
+function completions() {
+  if (!draft.trim() || kind === 'sms' || answer || /\n/.test(draft)) return [];
+  const at = Math.max(draft.lastIndexOf(','), draft.lastIndexOf(';')) + 1, piece = draft.slice(at), tail = piece.match(/(?:^|\s)([\p{L}][\p{L}'’&.\- ]*)$/u)?.[1] || '';
+  const words = tail.trim().split(/\s+/).filter(Boolean);
+  if (!words.length || /\s$/.test(draft)) return [];
+  const priced = /\d/.test(piece);
+  for (let k = Math.min(words.length, 3); k > 0; k--) {
+    const q = words.slice(-k).join(' ').toLowerCase();
+    if (q.length < 2) continue;
+    const hit = payees().filter((p) => { const n = p.name.toLowerCase(); return (n.startsWith(q) || n.split(/\s+/).some((w) => w.startsWith(q))) && !(n === q && (priced || !p.usual)); }).slice(0, 3);
+    if (!hit.length) continue;
+    const start = draft.slice(0, draft.length - (draft.match(new RegExp(`${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+')}$`, 'i')) || [''])[0].length);
+    const out = hit.map((p) => ({ label: p.name, extra: !priced && p.usual ? fmtRound(p.usual, store.settings.currency) : '', text: start + p.name + (priced ? '' : p.usual ? ` ${p.usual}` : ' ') }));
+    if (!priced && !items.length) out.push({ label: `How much on ${hit[0].name}?`, ask: true, text: `How much on ${hit[0].name} this month?` });
+    return out;
+  }
+  return [];
+}
+
+// ------------------------------------------------------------------ painting
+const canPaste = () => typeof navigator.clipboard?.readText === 'function';
+function idleHTML() {
+  const list = ideas(askContext());
+  return `<div class="e-idle">${list.map((q) => `<button type="button" class="e-idea" data-e="ask" data-q="${esc(q)}">${icon('search', 'ic-sm')}<span>${esc(q)}</span></button>`).join('')}
+    <p>Or write a payment, a split, a transfer, a budget or a goal. A bank message works too, and so does the microphone on your keyboard.</p></div>`;
+}
 function previewHTML() {
-  if (!draft.trim()) return `<div class="e-hint">${icon('mic', 'ic-sm')} Tap the microphone on your keyboard to speak.</div>`;
-  if (!items.length) return `<div class="e-hint">${esc(hint || 'I could not find an amount. Try “250 chai” or paste the message from your bank.')}</div>`;
-  const active = items.filter((i) => !i.off);
-  const label = active.length === 0 ? 'Nothing to add'
-    : active.length === 1 ? (active[0].kind === 'repay' ? 'Mark as paid back' : active[0].kind === 'debt' ? 'Add to Who owes me' : `Add ${fmtMoney(active[0].amount, active[0].currency)}`)
-      : `Add ${active.length} entries`;
-  const single = items.length === 1 && items[0].kind === 'tx';
-  return `<div class="e-list">${items.map(itemHTML).join('')}</div>
+  if (!draft.trim()) return idleHTML();
+  const more = completions(), sugg = more.length ? `<div class="e-sugg">${more.map((c) => `<button type="button" class="e-ask" data-e="${c.ask ? 'ask' : 'fill'}" data-q="${esc(c.text)}">${c.ask ? icon('search', 'ic-sm') : ''}${esc(c.label)}${c.extra ? ` <b class="num">${esc(c.extra)}</b>` : ''}</button>`).join('')}</div>` : '';
+  if (answer) return answerHTML(answer);
+  if (!items.length) return sugg || `<div class="e-hint">${esc(hint || 'Add an amount to record it, or ask with “how much”.')}</div>`;
+  const active = items.filter((i) => !i.off || (i.kind === 'budget' && i.off)), one = active.length === 1 ? active[0] : null;
+  const label = !active.length ? 'Nothing to add' : !one ? `Add ${active.length} entries`
+    : one.kind === 'repay' ? 'Mark as paid back' : one.kind === 'debt' ? 'Add to Who owes me' : one.kind === 'transfer' ? `Move ${fmtMoney(one.amount, one.currency)}` : one.kind === 'budget' ? (one.off ? 'Remove budget' : 'Set budget') : one.kind === 'goal' ? 'Start this goal'
+      : one.repeat ? 'Add and repeat' : `Add ${fmtMoney(one.amount, one.currency)}`;
+  return `${sugg}<div class="e-list">${items.map(itemHTML).join('')}</div>
     <div class="e-actions"><button class="btn primary" data-e="add" ${active.length ? '' : 'disabled'}>${esc(label)}</button>
-    ${single ? `<button class="btn secondary" data-e="more">More details</button>` : ''}</div>`;
+    ${items.length === 1 && items[0].kind === 'tx' ? `<button class="btn secondary" data-e="more">More details</button>` : ''}</div>`;
+}
+// The sign in front of the words shows what kind of thing it took them for.
+function modeIcon() {
+  if (!draft.trim()) return 'sparkles';
+  if (answer) return 'search';
+  if (kind === 'sms' && items.length) return 'phone';
+  const it = items[0];
+  return !it ? 'sparkles' : it.kind === 'transfer' ? 'swap' : it.kind === 'budget' ? 'gauge' : it.kind === 'goal' ? 'flag' : it.kind === 'debt' || it.kind === 'repay' || it.owe?.length ? 'people' : it.repeat ? 'refresh' : it.type === 'Income' ? 'arrowIn' : 'arrowOut';
 }
 
 export function entryHTML() {
   if (draft) parse();
-  return `<section class="card entry" id="entry"><div class="card-head"><h2>Add by typing</h2>${draft ? `<button class="link-btn" style="width:auto" data-e="clear">Clear</button>` : ''}</div>
-    <textarea id="entry-text" rows="1" placeholder="Type “250 chai” or paste an SMS" aria-label="Add by typing or pasting" autocapitalize="sentences" autocomplete="off" spellcheck="false">${esc(draft)}</textarea>
-    <div id="entry-preview">${previewHTML()}</div></section>`;
+  return `<section class="entry ${draft.trim() ? 'live' : ''}" id="entry" aria-label="Add or ask"><div class="entry-row"><span class="e-mode ${items.length || answer ? 'on' : ''}" id="entry-mode" data-m="${modeIcon()}">${icon(modeIcon())}</span>
+    <textarea id="entry-text" rows="1" placeholder="Add or ask anything" aria-label="Add a payment or ask about your money" aria-describedby="entry-say" autocapitalize="sentences" autocomplete="off" spellcheck="false" enterkeyhint="done">${esc(draft)}</textarea>
+    ${canPaste() ? `<button type="button" class="e-paste" data-e="paste" ${draft ? 'hidden' : ''}>Paste</button>` : ''}<button type="button" class="e-clear" data-e="clear" aria-label="Clear" ${draft ? '' : 'hidden'}>${icon('x')}</button></div>
+    <div id="entry-preview">${previewHTML()}</div><p class="sr" role="status" id="entry-say">${esc(spoken())}</p></section>`;
+}
+function spoken() {
+  if (answer) return `${answer.title}: ${answer.words ?? fmtMoney(answer.figure, answer.currency || hooks.cur())}. ${answer.note || ''}`;
+  if (!items.length) return draft.trim() ? hint : '';
+  return items.map((it) => { const d = describe(it); return `${d.title} ${d.amount}`.replace(/<[^>]+>/g, ''); }).join(', ');
 }
 
 function repaint() {
   const box = $('#entry-preview'); if (box) box.innerHTML = previewHTML();
-  const head = $('#entry .card-head'); if (head) head.innerHTML = `<h2>Add by typing</h2>${draft ? `<button class="link-btn" style="width:auto" data-e="clear">Clear</button>` : ''}`;
+  const root = $('#entry'); if (!root) return;
+  root.classList.toggle('live', !!draft.trim());
+  $('.e-clear', root).hidden = !draft;
+  const paste = $('.e-paste', root); if (paste) paste.hidden = !!draft;
+  const mode = $('#entry-mode'), m = modeIcon();
+  mode.classList.toggle('on', !!(items.length || answer));
+  if (mode.dataset.m !== m) { mode.dataset.m = m; mode.innerHTML = icon(m); }
+  const say = $('#entry-say'), words = spoken(); if (say && say.textContent !== words) say.textContent = words;
 }
 
 function grow(el) { el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 180) + 'px'; }
-
-function reset() { chosen.clear(); draft = ''; items = []; kind = 'empty'; const t = $('#entry-text'); if (t) { t.value = ''; grow(t); } repaint(); }
+function write(text, { focus = true } = {}) {
+  draft = text; clearTimeout(timer);
+  const t = $('#entry-text');
+  if (t) { t.value = text; grow(t); if (focus) { t.focus({ preventScroll: true }); t.setSelectionRange(text.length, text.length); } else t.blur(); }
+  parse(); repaint();
+}
+function reset() { chosen.clear(); fixes.clear(); draft = ''; items = []; answer = null; kind = 'empty'; const t = $('#entry-text'); if (t) { t.value = ''; grow(t); } repaint(); }
 
 function addAll() {
-  const active = items.filter((i) => !i.off);
+  const active = items.filter((i) => !i.off || i.kind === 'budget');
   if (!active.length) return;
-  const addedTx = [], addedOwed = [], repays = [];
-  const accounts = store.accounts;
-  const last = store.settings.lastAccount;
+  const undo = []; // the steps back, newest first
   let text = '';
-  draft = ''; items = []; chosen.clear(); // the card empties itself while the rows are saved
+  draft = ''; items = []; answer = null; chosen.clear(); fixes.clear(); // the card empties itself while the rows are saved
   for (const it of active) {
     if (it.kind === 'tx') {
-      const acc = last && accounts.find((a) => a.id === last && a.currency === it.currency) ? last : undefined;
-      const tx = store.addTransaction({ type: it.type, category: it.category, amount: it.amount, currency: it.currency, date: it.date, desc: it.name || '', time: it.time || undefined, ref: it.ref || undefined, raw: it.raw || undefined, account: acc });
-      addedTx.push(tx.id);
-      for (const o of it.owe || []) addedOwed.push(store.addOwed({ person: o.person, amount: o.amount, currency: it.currency, date: it.date, note: it.lentTo ? '' : it.name, txId: tx.id }).id);
+      const acc = store.accounts.find((a) => a.id === it.account), accAmount = acc && acc.currency !== it.currency ? store.inCurrency(it.amount, it.currency, acc.currency) || undefined : undefined;
+      const tx = store.addTransaction({ type: it.type, category: it.category, amount: it.amount, currency: it.currency, date: it.date, desc: it.name || '', time: it.time || undefined, ref: it.ref || undefined, raw: it.raw || undefined, account: acc?.id, accAmount, tags: it.tags?.length ? it.tags : undefined });
+      undo.unshift(() => store.deleteTransaction(tx.id));
+      for (const o of it.owe || []) { const d = store.addOwed({ person: o.person, amount: o.amount, currency: it.currency, date: it.date, note: it.lentTo ? '' : it.name, txId: tx.id }); undo.unshift(() => store.deleteOwed(d.id)); }
+      if (it.repeat) { const r = store.addRule({ type: it.type, category: it.category, amount: it.amount, desc: it.name || '', currency: it.currency, frequency: it.repeat, startDate: it.date, account: acc?.id ?? null, accAmount, tags: it.tags?.length ? it.tags : undefined }); undo.unshift(() => store.deleteRule(r.id)); }
       if (it.touched && it.key) store.learnMerchant(it.key, it.type, it.category);
+    } else if (it.kind === 'transfer') {
+      const t = store.addTransfer({ date: it.date, from: it.from, to: it.to, amount: it.amount, currency: it.currency, toAmount: it.arrives || null });
+      undo.unshift(() => store.deleteTransfer(t.id));
+    } else if (it.kind === 'budget') {
+      const c = store.categories.find((x) => x.type === 'Expense' && x.name === it.category), was = { budget: c.budget, budgetCurrency: c.budgetCurrency };
+      store.updateCategory(c.id, { budget: it.off ? 0 : it.amount, budgetCurrency: it.currency });
+      undo.unshift(() => store.updateCategory(c.id, was));
+    } else if (it.kind === 'goal') {
+      const g = store.addGoal({ name: it.name, target: it.amount, currency: it.currency, deadline: it.deadline, startDate: todayISO().slice(0, 8) + '01' });
+      undo.unshift(() => store.deleteGoal(g.id));
     } else if (it.kind === 'debt') {
-      for (const o of it.owe) addedOwed.push(store.addOwed({ person: o.person, amount: o.amount, currency: it.currency, date: it.date, note: '' }).id);
+      for (const o of it.owe) { const d = store.addOwed({ person: o.person, amount: o.amount, currency: it.currency, date: it.date, note: '' }); undo.unshift(() => store.deleteOwed(d.id)); }
     } else if (it.kind === 'repay') {
       // the money really came in, so it is also recorded under Money in; this cancels out what was lent
       const plan = repayPlan(store.owed, it.repay.person, it.amount, it.currency);
       const got = Math.round((it.amount - plan.leftover) * 100) / 100;
       if (got <= 0) continue;
       const tx = store.addTransaction({ type: 'Income', category: store.paidBackCategory(), amount: got, currency: it.currency, date: it.date, desc: `Paid back by ${it.repay.person}` });
-      addedTx.push(tx.id);
-      repays.push(store.repay(it.repay.person, got, { date: it.date, currency: it.currency, txId: tx.id }));
+      const r = store.repay(it.repay.person, got, { date: it.date, currency: it.currency, txId: tx.id });
+      undo.unshift(() => { store.undoRepay(r.before); store.deleteTransaction(tx.id); });
+      it.applied = r.applied;
     }
   }
-  const one = active.length === 1 ? active[0] : null;
-  if (one && one.kind === 'tx') text = `Added ${fmtMoney(one.amount, one.currency)}${one.name ? ' · ' + one.name : ''}`;
-  else if (one && one.kind === 'repay') text = `${one.repay.person} paid back ${fmtMoney(repays[0]?.applied ?? one.amount, one.currency)}`;
-  else if (one && one.kind === 'debt') text = `${one.owe[0].person} owes you ${fmtMoney(one.amount, one.currency)}`;
-  else text = `Added ${active.length} entries`;
-  hooks.toast(text, {
-    label: 'Undo',
-    fn: () => {
-      for (const id of addedOwed) store.deleteOwed(id);
-      for (const r of repays) store.undoRepay(r.before);
-      for (const id of addedTx) store.deleteTransaction(id);
-      hooks.toast('Removed');
-    },
-  });
+  const one = active.length === 1 ? active[0] : null, money = one && fmtMoney(one.amount, one.currency);
+  if (!one) text = `Added ${active.length} entries`;
+  else if (one.kind === 'tx') text = `Added ${money}${one.name ? ' for ' + one.name : ''}${one.repeat ? `, every ${one.repeat === 'Weekly' ? 'week' : 'month'}` : ''}`;
+  else if (one.kind === 'repay') text = `${one.repay.person} paid back ${fmtMoney(one.applied ?? one.amount, one.currency)}`;
+  else if (one.kind === 'debt') text = `${one.owe[0].person} owes you ${money}`;
+  else if (one.kind === 'transfer') text = `Moved ${money} to ${one.ends[1].name}`;
+  else if (one.kind === 'budget') text = one.off ? `${one.category} budget removed` : `${one.category} budget is ${money} a month`;
+  else text = `${one.name} is in your goals`;
+  hooks.toast(text, { label: 'Undo', fn: () => { for (const f of undo) f(); hooks.toast('Undone'); } });
   const t = $('#entry-text'); if (t) { t.value = ''; grow(t); }
   repaint();
+}
+
+async function paste() {
+  try { const text = (await navigator.clipboard.readText()).trim(); if (text) { write(text); return; } hooks.toast('There is nothing to paste'); }
+  catch { $('#entry-text')?.focus(); hooks.toast('Hold the box and choose Paste'); }
 }
 
 export function initEntry(h) {
@@ -180,37 +336,48 @@ export function initEntry(h) {
   document.addEventListener('input', (e) => {
     if (e.target.id !== 'entry-text') return;
     draft = e.target.value;
+    if (!draft.trim()) { chosen.clear(); fixes.clear(); }
     grow(e.target);
     clearTimeout(timer);
     timer = setTimeout(() => { parse(); repaint(); }, 120);
   });
   document.addEventListener('keydown', (e) => {
-    if (e.target.id !== 'entry-text' || e.key !== 'Enter' || e.shiftKey) return;
+    if (e.target.id !== 'entry-text' || e.isComposing) return;
+    if (e.key === 'Escape' && draft) { e.preventDefault(); reset(); return; }
+    if (e.key !== 'Enter' || e.shiftKey) return;
     if (kind === 'sms' || /\n/.test(e.target.value)) return; // pasted messages keep their line breaks
     e.preventDefault();
-    clearTimeout(timer); draft = e.target.value; parse(); repaint(); addAll();
+    clearTimeout(timer); draft = e.target.value; parse(); repaint();
+    if (answer) e.target.blur(); else addAll(); // an answer is already there: the keyboard makes room for it
   });
-  document.addEventListener('focusin', (e) => { if (e.target.id === 'entry-text') grow(e.target); });
+  document.addEventListener('focusin', (e) => { if (e.target.id === 'entry-text') { grow(e.target); if (!draft.trim()) repaint(); } });
+  // a tap on a suggestion must not take the focus away first, or the suggestions would be gone before the tap counts
+  document.addEventListener('mousedown', (e) => { if (e.target.closest?.('.e-idle button, .e-sugg button')) e.preventDefault(); });
   document.addEventListener('change', (e) => {
-    const el = e.target;
-    if (el.dataset.e !== 'cat') return;
-    const it = items[+el.dataset.i]; if (!it) return;
-    it.category = el.value; it.unsure = false; it.touched = true;
-    if (it.key) chosen.set(`${it.type}|${it.key}`, el.value);
-    const pill = el.closest('.e-cat'); if (pill) { pill.classList.remove('check'); pill.firstChild.textContent = el.value; }
+    const el = e.target, i = +el.dataset.i, it = items[i];
+    if (!it || !['cat', 'date', 'account'].includes(el.dataset.e)) return;
+    if (el.dataset.e === 'cat') { it.category = el.value; it.unsure = false; it.touched = true; if (it.key) chosen.set(`${it.type}|${it.key}`, el.value); }
+    else { if (el.dataset.e === 'date' && !el.value) return; fixes.set(i, { ...fixes.get(i), [el.dataset.e]: el.value || null }); it[el.dataset.e] = el.value || null; }
+    repaint();
   });
   document.addEventListener('click', (e) => {
     const b = e.target.closest('[data-e]');
     if (!b || b.tagName === 'SELECT') return;
     const a = b.dataset.e, i = +b.dataset.i;
+    if (b.tagName === 'INPUT') { try { b.showPicker?.(); } catch { /* the phone opens its own */ } return; }
     if (a === 'add') addAll();
-    else if (a === 'clear') reset();
-    else if (a === 'drop') { items.splice(i, 1); if (!items.length) { draft = ''; const t = $('#entry-text'); if (t) { t.value = ''; grow(t); } } repaint(); }
+    else if (a === 'clear') { reset(); $('#entry-text')?.focus(); }
+    else if (a === 'paste') paste();
+    else if (a === 'ask') write(b.dataset.q, { focus: false });
+    else if (a === 'fill') write(b.dataset.q);
+    else if (a === 'type') { fixes.set(i, { ...fixes.get(i), type: items[i].type === 'Expense' ? 'Income' : 'Expense' }); parse(); repaint(); }
+    else if (a === 'once') { fixes.set(i, { ...fixes.get(i), once: true }); parse(); repaint(); }
+    else if (a === 'more-of') { const m = answer?.more; if (m?.go) hooks.go(m.go, b); else if (m) hooks.show(m.filter); }
+    else if (a === 'drop') { items.splice(i, 1); fixes.clear(); if (!items.length) reset(); else repaint(); }
     else if (a === 'force') { if (items[i]) { items[i].off = !items[i].off; repaint(); } }
     else if (a === 'more') {
       const it = items[0]; if (!it) return;
-      const last = store.settings.lastAccount;
-      const prefill = { keepDate: true, time: it.time || '', account: last && store.accounts.some((a) => a.id === last) ? last : '', type: it.type, amount: it.amount, desc: it.name, category: it.category, currency: it.currency, date: it.date, owe: it.owe && it.owe[0] ? { person: it.owe[0].person, amount: String(it.owe[0].amount.toFixed(2)) } : null };
+      const prefill = { keepDate: true, time: it.time || '', account: it.account || '', type: it.type, amount: it.amount, desc: it.name, category: it.category, currency: it.currency, date: it.date, tags: it.tags, repeat: it.repeat || '', owes: (it.owe || []).map((o) => ({ person: o.person, amount: o.amount.toFixed(2) })) };
       reset();
       hooks.edit(prefill);
     }

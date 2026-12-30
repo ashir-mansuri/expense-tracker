@@ -3,7 +3,7 @@
 //   you tell me what the names I don't know are (once) → everything is added as one import you can undo.
 import { store, parseCSV, guessCurrency, CURRENCIES } from './store.js';
 import * as A from './analytics.js';
-import { icon } from './icons.js';
+import { icon, iconFill } from './icons.js';
 import { readFileInput, readPasted } from './reader.js';
 import { analyse, isOwnExport, markDuplicates } from './statement.js';
 import { buildIndex, categorise } from './categorize.js';
@@ -133,7 +133,7 @@ function ingest(read) {
   let best = null, failure = null;
   for (const sh of read.sheets) {
     if (!sh.rows.length) continue;
-    const r = analyse(sh.rows, { defaultCurrency: fallback, region: navigator.language, hint: sh.hint || '' });
+    const r = analyse(sh.rows, { defaultCurrency: fallback, home: store.settings.currency, hint: sh.hint || '' });
     if (r.ok) { if (!best || r.rows.length > best.rows.length) best = r; }
     else if (!failure || (r.mapping && !failure.mapping)) failure = r;
   }
@@ -152,7 +152,7 @@ function start(res) {
   st.rows = res.rows.map((r) => ({ ...r, currency: st.currency, on: true, touched: false }));
   st.rows.forEach((r) => classify(r));
   refreshDuplicates();
-  st.open = new Set(); st.taught = new Map(); st.leaveRest = false; st.showDups = st.rows.some((r) => r.dup === 'maybe'); // look-alikes are shown open, so nothing is left out unseen
+  st.open = new Set(); st.taught = new Map(); st.leaveRest = false; st.showDups = st.rows.some((r) => r.dup === 'maybe' || r.dup === 'near'); // look-alikes are shown open, so nothing is left out unseen
   go('review');
 }
 
@@ -174,7 +174,7 @@ function fallbackCategory(type) {
 }
 
 function refreshDuplicates() {
-  markDuplicates(st.rows, store.transactions);
+  markDuplicates(st.rows, store.transactions, { auto: (t) => store.fromRule(t) });
   for (const r of st.rows) if (!r.touched) r.on = !r.dup;
 }
 
@@ -210,7 +210,7 @@ function applyColumns() {
   const first = c.table.findIndex((r) => dateLike.test(String(r[m.date] ?? '').trim()));
   const forced = { ...m, headerIndex: Math.max(-1, first - 1), currency: c.currency };
   if (c.dayFirst !== null) forced.dayFirst = c.dayFirst;
-  const res = analyse(c.table, { defaultCurrency: c.currency, region: navigator.language, mapping: forced, hint: '' });
+  const res = analyse(c.table, { defaultCurrency: c.currency, home: store.settings.currency, mapping: forced, hint: '' });
   if (!res.ok) { c.why = res.reason; paint(false); return; }
   res.currency = c.currency; res.currencyFound = true;
   start(res);
@@ -235,6 +235,11 @@ function act(a, el) {
   if (a === 'unlock') { const v = $('#flow-pass')?.value || ''; if (v && st.pending) readFile(st.pending, v); return; }
   if (a === 'columns') { openColumns({ ...st.result, mapping: st.result.mapping, table: st.result.table }); return; }
   if (a === 'use-columns') { applyColumns(); return; }
+  if (a === 'swap-dates') { // the same file again, with day and month the other way round
+    const r = st.result, res = analyse(r.table, { defaultCurrency: st.currency, home: store.settings.currency, mapping: { ...r.mapping, headerIndex: r.headerIndex, currency: st.currencyFound ? st.currency : r.currency, dayFirst: !r.dayFirst } });
+    if (res.ok) { res.currency = st.currency; res.currencyFound = st.currencyFound; res.confident = r.confident; start(res); }
+    return;
+  }
   if (a === 'toggle') { const id = el.dataset.g; st.open.has(id) ? st.open.delete(id) : st.open.add(id); paint(false); return; }
   if (a === 'row') { const r = st.rows[+el.dataset.i]; if (r) { r.on = !r.on; r.touched = true; paint(false); } return; }
   if (a === 'flip') { const r = st.rows[+el.dataset.i]; if (r) { r.type = r.type === 'Income' ? 'Expense' : 'Income'; r.typeSrc = 'you'; classify(r); paint(false); } return; }
@@ -334,6 +339,7 @@ function groups() {
     g.source = g.rows.every((r) => r.source === top.source) ? top.source : top.source;
     g.unsure = !st.leaveRest && g.rows.every((r) => !r.source || r.weak);
     g.bad = g.rows.filter((r) => r.check === 'bad').length;
+    g.loose = st.result.summary.status === 'some' ? g.rows.filter((r) => r.check === 'none').length : 0;
     g.from = g.rows.reduce((a, r) => (r.date < a ? r.date : a), g.rows[0].date);
     g.to = g.rows.reduce((a, r) => (r.date > a ? r.date : a), g.rows[0].date);
   }
@@ -455,12 +461,14 @@ const VIEWS = {
     const accounts = store.accounts.filter((a) => a.currency === st.currency);
 
     let verdict;
-    if (s.status === 'verified') verdict = `<div class="check ok">${icon('check')}<span><b>Matches your bank.</b> Every row follows from the running balance${s.opening !== null && s.closing !== null ? ` (${money(s.opening)} to ${money(s.closing)})` : ''}, so nothing is missing or misread.</span></div>`;
+    if (s.status === 'verified') verdict = `<div class="check ok">${icon('check')}<span><b>Matches your bank.</b> Every row${s.firstOpen ? ' after the first' : ''} follows from the running balance${s.opening !== null && s.closing !== null ? ` (${money(s.opening)} to ${money(s.closing)})` : ''}, so nothing is missing or misread.</span></div>`;
     else if (s.status === 'partial') verdict = `<div class="check warn">${icon('flag')}<span><b>${s.bad} ${s.bad === 1 ? 'row does' : 'rows do'} not add up</b> with the balance column. They are marked below. Compare them with your statement before adding.</span></div>`;
+    else if (s.status === 'some') verdict = `<div class="check warn">${icon('flag')}<span><b>${s.verified} of ${s.count} rows match</b> the balance column. I could not check the other ${s.loose}: ${s.loose === 1 ? 'it has' : 'they have'} no balance beside ${s.loose === 1 ? 'it' : 'them'} that fits. ${s.loose === 1 ? 'It is' : 'They are'} marked below, so compare ${s.loose === 1 ? 'it' : 'them'} with your statement.</span></div>`;
     else verdict = `<div class="check">${icon('gauge')}<span>This file has no balance column, so I cannot check the totals. Compare the two figures above with your statement.</span></div>`;
 
     const notes = [];
     if (!st.currencyFound) notes.push(`<div class="check warn">${icon('globe')}<span>The file does not say which currency it is in. I assumed <b>${esc(st.currency)}</b>. Change it above if that is wrong.</span></div>`);
+    if (s.dateSample) { const [a, b, y] = s.dateSample.split(/[^\d]/).map(Number), iso = `${y < 100 ? 2000 + y : y}-${String(res.dayFirst ? b : a).padStart(2, '0')}-${String(res.dayFirst ? a : b).padStart(2, '0')}`; notes.push(`<div class="check warn">${icon('calendar')}<span>Dates like <b>${esc(s.dateSample)}</b> can be read two ways. I read it as <b>${esc(A.fmtDay(iso))}</b>. <button class="a-inline" data-f="swap-dates">Swap day and month</button></span></div>`); }
     if (!res.confident) notes.push(`<div class="check warn">${icon('search')}<span>I found no column titles and guessed which column is which. Look at the figures above, or check the columns.</span></div>`);
     if (s.typeGuessed) notes.push(`<div class="check warn">${icon('swap')}<span>This file does not say which rows are money in and which are money out, so I guessed. Open a name and tap <b>In/Out</b> to fix a row, or <button class="a-inline" data-f="flip-all">swap all</button>.</span></div>`);
 
@@ -480,9 +488,9 @@ const VIEWS = {
     const teach = g.unsure.length ? `<div class="teach">${icon('sparkles')}<div><p><b>${g.unsure.length} ${g.unsure.length === 1 ? 'name is' : 'names are'} new to me.</b> Choose what each one is and I will remember it, so next time it sorts itself.</p><button data-f="leave-rest">Leave the rest as ${esc(fallbackCategory('Expense'))}</button></div></div>` : '';
 
     const section = (title, list) => list.length ? `<section><div class="group-head"><h3>${title}</h3><span>${list.length}</span></div><div class="groups">${list.map(groupHTML).join('')}</div></section>` : '';
-    const looseDups = dups.filter((r) => r.dup === 'maybe').length;
+    const looseDups = dups.filter((r) => r.dup === 'maybe' || r.dup === 'near').length;
     const dupHTML = dups.length ? `<section><button class="group-head dup-head" data-f="dups"><h3>${looseDups ? 'Possible repeats' : 'Already in your list'}</h3><span>${dups.filter((r) => r.on).length ? dups.filter((r) => r.on).length + ' will be added again · ' : ''}${dups.length} ${st.showDups ? icon('chevD', 'ic-sm') : icon('chevR', 'ic-sm')}</span></button>
-      ${st.showDups ? `<div class="groups"><div class="group"><p class="caption" style="margin:0 0 6px">Left out because they look like something you already have. <b>Same reference</b> is the very same payment. <b>Same day and amount</b> only means they look alike, so tick it if it is a different payment.</p><div class="gitems" style="margin:0;border:0">${dups.map((r) => itemHTML(r, true)).join('')}</div></div></div>` : ''}</section>` : '';
+      ${st.showDups ? `<div class="groups"><div class="group"><p class="caption" style="margin:0 0 6px">Left out because they look like something you already have. <b>Same reference</b> is the very same payment. <b>Same day and amount</b>, or a few days apart, only means they look alike, so tick it if it is a different payment.</p><div class="gitems" style="margin:0;border:0">${dups.map((r) => itemHTML(r, true)).join('')}</div></div></div>` : ''}</section>` : '';
 
     return {
       title: 'Review', back: 'Cancel',
@@ -496,14 +504,14 @@ function groupHTML(g) {
   const open = st.open.has(g.id);
   const letter = (g.name.match(/[A-Za-z0-9]/) || ['•'])[0].toUpperCase();
   const dates = g.from === g.to ? A.fmtDay(g.from) : `${A.fmtDay(g.from)} – ${A.fmtDay(g.to)}`;
-  const sub = `${g.rows.length} ${g.rows.length === 1 ? 'payment' : 'payments'} · ${dates}`;
-  const warn = g.bad ? ` · <span style="color:var(--amber)">${g.bad} to check</span>` : '';
+  const sub = `${g.rows.length} ${g.rows.length === 1 ? 'payment' : 'payments'}, ${dates}`;
+  const warn = g.loose ? ` · ${g.loose} not checked` : g.bad ? ` · <span style="color:var(--amber)">${g.bad} to check</span>` : '';
   const src = g.source === 'taught' ? 'you taught me' : g.source === 'history' ? 'as before' : g.source === 'refund' ? 'money back' : '';
   return `<div class="group ${g.unsure ? 'unsure' : ''}">
     <button class="group-main" data-f="toggle" data-g="${esc(g.id)}" aria-expanded="${open}"><span class="avatar">${esc(letter)}</span>
       <span class="gtxt"><span class="gname">${esc(g.name)}</span><span class="gsub">${sub}${warn}</span></span>
       <span class="gamt num ${g.type === 'Income' ? 'in' : ''}">${g.type === 'Income' ? '+' : ''}${money(g.total)}</span></button>
-    <label class="gcat" style="${catStyle(g.cat)}">${icon(catIcon(g.cat), 'cat-ic')}<span>${esc(g.cat)}${g.differ ? ` <i>+${g.differ} differ</i>` : ''}</span>${icon('chevD')}${src ? `<em class="src">${src}</em>` : ''}<select data-f="gcat" data-g="${esc(g.id)}" aria-label="Category for ${esc(g.name)}">${catOptions(g.type, g.cat)}</select></label>
+    <label class="gcat" style="${catStyle(g.cat)}">${iconFill(catIcon(g.cat), 'cat-ic')}<span>${esc(g.cat)}${g.differ ? ` <i>+${g.differ} differ</i>` : ''}</span>${icon('chevD')}${src ? `<em class="src">${src}</em>` : ''}<select data-f="gcat" data-g="${esc(g.id)}" aria-label="Category for ${esc(g.name)}">${catOptions(g.type, g.cat)}</select></label>
     ${open ? `<div class="gitems">${g.rows.map((r) => itemHTML(r, false)).join('')}</div>` : ''}
   </div>`;
 }
@@ -514,7 +522,7 @@ function itemHTML(r, dupView) {
   const bad = r.check === 'bad' ? `<span class="gi-bad" title="Does not match the balance">${icon('flag', 'ic-sm')}</span>` : '';
   return `<div class="gitem ${r.on ? '' : 'off'}">
     <button class="tick ${r.on ? 'on' : ''}" data-f="row" data-i="${r.i}" role="checkbox" aria-checked="${r.on}" aria-label="Include this row">${icon('check')}</button>
-    <div class="gi-txt"><div class="gi-d">${bad}${esc(A.fmtDay(r.date))}${r.time ? ' · ' + esc(r.time) : ''}${dupView ? ` · ${esc(r.desc)}` : ''}${r.dup === 'maybe' ? ' · same day and amount' : r.dup === 'likely' ? ' · same day, amount and name' : r.dup === 'same' ? ' · same reference' : ''}</div>${raw}
+    <div class="gi-txt"><div class="gi-d">${bad}${esc(A.fmtDay(r.date))}${r.time ? ' · ' + esc(r.time) : ''}${dupView ? ` · ${esc(r.desc)}` : ''}${r.check === 'none' && st.result.summary.status === 'some' && !dupView ? ' · not checked' : ''}${r.dup === 'near' ? ` · same amount, ${r.apart} ${r.apart === 1 ? 'day' : 'days'} apart` : r.dup === 'maybe' ? ' · same day and amount' : r.dup === 'likely' ? ' · same day, amount and name' : r.dup === 'same' ? ' · same reference' : ''}</div>${raw}
       ${dupView ? '' : `<label class="gi-cat">${esc(r.category)}<select data-f="rcat" data-i="${r.i}" aria-label="Category">${catOptions(r.type, r.category)}</select></label>`}</div>
     <div class="gi-right"><span class="gi-amt num ${r.type === 'Income' ? 'in' : ''}">${r.type === 'Income' ? '+' : ''}${money(r.amount)}</span>${flip && !dupView ? `<button class="gi-flip" data-f="flip" data-i="${r.i}">${r.type === 'Income' ? 'In' : 'Out'} ⇄</button>` : ''}</div>
   </div>`;

@@ -6,6 +6,10 @@ export const paidOf = (d) => r2((d.paid || []).reduce((a, p) => a + (+p.amount |
 export const leftOf = (d) => Math.max(0, r2(d.amount - paidOf(d)));
 export const isOpen = (d) => leftOf(d) > 0.004;
 
+// How to say it: the first name, or a whole group ("3 friends owe you", "Ravi owes you").
+export const firstName = (name) => (/^\d/.test(name) ? String(name) : String(name).split(' ')[0]);
+export const owes = (name) => (/^\d+ \D*(s|people)$/i.test(String(name).trim()) ? 'owe' : 'owes');
+
 // Everyone with something outstanding, biggest first. `name` keeps the spelling used the first time.
 export function groupPeople(owed) {
   const map = new Map();
@@ -35,9 +39,10 @@ export function resolvePerson(owed, person) {
   const key = personKey(person);
   const keys = [...new Set(owed.filter(isOpen).map((d) => personKey(d.person)))];
   if (keys.includes(key)) return key;
-  const first = key.split(' ')[0];
-  const byFirst = keys.filter((k) => k.split(' ')[0] === first);
-  return byFirst.length === 1 ? byFirst[0] : key;
+  // word by word: "Ravi", "Ravi K" and "Ravi Kumar" can be one person, "Ravi Shah" and "Ravi Kumar" cannot
+  const same = (a, b) => { const x = a.split(' '), y = b.split(' '); return x[0] === y[0] && x.every((w, i) => i >= y.length || w.startsWith(y[i]) || y[i].startsWith(w)); };
+  const alike = keys.filter((k) => same(k, key));
+  return alike.length === 1 ? alike[0] : key;
 }
 
 // How a payment is shared out: the oldest debt first, same currency only.
@@ -82,7 +87,7 @@ export function suggestRepayments(owed, transactions) {
 
 // A polite message to send.
 export function reminderText(name, debts, fmt) {
-  const first = String(name).split(' ')[0];
+  const first = /^\d/.test(name) ? 'all' : firstName(name);
   if (debts.length === 1) {
     const d = debts[0];
     return `Hi ${first}, a small reminder about ${fmt(leftOf(d), d.currency)}${d.note ? ` for ${d.note}` : ''}. Thanks!`;

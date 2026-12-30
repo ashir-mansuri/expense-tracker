@@ -1,15 +1,18 @@
 // Motion foundations, ported from the Motion Navigation skill (tokens, physics, gestures) to plain JavaScript.
-// Springs are described by stiffness and damping (mass 1); the names match the skill's shared table.
+// Springs are written the way Apple describes them: how quickly the value gets there (response, in seconds) and how much it
+// overshoots (ratio, 1 = none). Only movement that a finger threw is allowed a little bounce.
 // Display only: nothing here reads or writes your data.
 
+const apple = (response, ratio = 1) => ({ stiffness: (2 * Math.PI / response) ** 2, damping: (4 * Math.PI * ratio) / response });
 export const SPRING = {
-  snappy: { stiffness: 632, damping: 50 }, // 0.25 s, no bounce: indicator lead edge, small surfaces
-  standard: { stiffness: 247, damping: 28 }, // 0.4 s, bounce 0.1: pill minimize
-  trail: { stiffness: 195, damping: 25 }, // 0.45 s, bounce 0.1: indicator trailing edge
-  surface: { stiffness: 273, damping: 28 }, // 0.38 s, bounce 0.14: a button growing into its menu
-  push: { stiffness: 195, damping: 28 }, // 0.45 s, no bounce: screens pushing and popping
-  sheet: { stiffness: 158, damping: 21.4 }, // 0.5 s, bounce 0.15: a sheet thrown or settling
-  playful: { stiffness: 158, damping: 18 }, // 0.5 s, bounce 0.3: an icon filling in
+  move: apple(0.4), // moving or settling something: a screen, the tape's line, a figure
+  push: apple(0.4), // screens pushing and popping
+  surface: apple(0.32), // a button growing into its menu
+  snappy: apple(0.25), // the edge of an indicator that leads
+  trail: apple(0.42), // and the edge that follows
+  standard: apple(0.4), // the bar stepping out of the way
+  throw: apple(0.4, 0.8), // released with speed
+  sheet: apple(0.3, 0.8), // a sheet thrown or settling
 };
 export const EASE = { standard: 'cubic-bezier(0.2, 0, 0, 1)', enter: 'cubic-bezier(0.05, 0.7, 0.1, 1)', exit: 'cubic-bezier(0.3, 0, 0.8, 0.15)' };
 

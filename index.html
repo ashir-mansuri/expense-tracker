@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Expense Tracker</title>
   <meta name="description" content="Personal expense tracker: bank statement import, budgets, insights and monthly reports. Your data stays on your phone.">
-  <meta name="theme-color" content="#000000">
+  <meta name="theme-color" content="#FFC21A">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -14,7 +14,6 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="preload" href="geist-latin.woff2" as="font" type="font/woff2" crossorigin>
   <script src="prepaint.js"></script>
   <link rel="stylesheet" href="app.css">
 </head>
@@ -24,12 +23,7 @@
     <div id="root" class="layer root">
       <main id="app">
         <!-- Shown for the moment before the app starts; replaced by the first screen. -->
-        <div class="boot" aria-hidden="true">
-          <div class="skel" style="width:46%;height:30px;border-radius:12px"></div>
-          <div class="skel" style="height:172px;border-radius:24px"></div>
-          <div class="boot-row"><div class="skel" style="height:92px;border-radius:16px"></div><div class="skel" style="height:92px;border-radius:16px"></div></div>
-          <div class="skel" style="height:64px;border-radius:16px"></div><div class="skel" style="height:64px;border-radius:16px"></div>
-        </div>
+        <div class="boot" aria-hidden="true"><div class="boot-field"></div></div>
       </main>
       <div class="layer-dim" aria-hidden="true"></div>
     </div>
@@ -44,7 +38,7 @@
   <div id="lock" class="lock hidden" role="dialog" aria-modal="true"></div>
   <div id="toast" class="toast" role="status"></div>
   <input type="file" id="file-json" accept=".json,application/json" class="hidden" aria-label="Choose a backup file">
-  <noscript><p style="padding:24px;color:#4A4760">Expense Tracker needs JavaScript to run.</p></noscript>
+  <noscript><p style="padding:24px">Expense Tracker needs JavaScript to run.</p></noscript>
   <script type="module" src="app.js"></script>
 </body>
 </html>

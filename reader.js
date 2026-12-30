@@ -44,7 +44,7 @@ function spreadsheetMLRows(xml) {
 const DATE_RE = '(?:\\d{1,2}[\\/.\\-]\\d{1,2}[\\/.\\-]\\d{2,4}|\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[ \\-][A-Za-z]{3,9}\\.?[ \\-,]+\\d{2,4})';
 const LINE_START = new RegExp(`^\\s*(?:\\d{1,4}[ .)]\\s+)?(${DATE_RE})(?=\\s|$)`);
 const SECOND_DATE = new RegExp(`^\\s*(${DATE_RE})(?=\\s|$)`);
-const TRAILING_AMOUNT = /(?:^|\s)(-?\(?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{1,2}\)?)\s*(cr|dr|CR|DR|Cr|Dr)?\s*$/;
+const TRAILING_AMOUNT = /(?:^|\s)(?:(?:rs\.?|inr|₹)\s?)?(-?\(?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{1,2}\)?)\s*(cr|dr)?\s*$/i;
 const NOISE_LINE = /^(page\s+\d+|\d+\s+of\s+\d+|statement of account|account statement|continued|www\.|this is a computer|registered office|legends?)/i;
 
 export function rowsFromText(text) {

@@ -57,7 +57,8 @@ function rule(r) {
   if ((r.type !== 'Expense' && r.type !== 'Income') || amount === null || !currency || !cat || !validISODate(r.startDate)) return null;
   if (r.frequency !== 'Weekly' && r.frequency !== 'Monthly') return null;
   const occ = Number.isInteger(r.occurrences) && r.occurrences >= 0 && r.occurrences < 100000 ? r.occurrences : 0;
-  return { id: idOf(r.id), type: r.type, category: cat, amount, currency, desc: str(r.desc ?? '', 300) ?? '', frequency: r.frequency, startDate: r.startDate, occurrences: occ, active: r.active !== false, createdAt: num(r.createdAt) ?? 0 };
+  return { id: idOf(r.id), type: r.type, category: cat, amount, currency, desc: str(r.desc ?? '', 300) ?? '', frequency: r.frequency, startDate: r.startDate, occurrences: occ, active: r.active !== false, createdAt: num(r.createdAt) ?? 0,
+    ...(r.account === null || idOf(r.account) ? { account: r.account } : {}), ...(money(r.accAmount) !== null ? { accAmount: money(r.accAmount) } : {}), ...(Array.isArray(r.tags) ? { tags: r.tags.map((x) => str(x, 40)).filter(Boolean).slice(0, 20) } : {}) };
 }
 
 function account(a) {
@@ -71,7 +72,8 @@ function transfer(t) {
   if (!isObj(t)) return null;
   const id = idOf(t.id), from = idOf(t.from), to = idOf(t.to), amount = money(t.amount), currency = code(t.currency);
   if (!id || !from || !to || amount === null || !currency || !validISODate(t.date)) return null;
-  return { id, date: t.date, from, to, amount, currency, note: str(t.note ?? '', 200) ?? '', createdAt: num(t.createdAt) ?? 0 };
+  return { id, date: t.date, from, to, amount, currency, note: str(t.note ?? '', 200) ?? '', createdAt: num(t.createdAt) ?? 0,
+    ...(money(t.toAmount) !== null ? { toAmount: money(t.toAmount) } : {}), ...(str(t.fromName, 60) ? { fromName: str(t.fromName, 60) } : {}), ...(str(t.toName, 60) ? { toName: str(t.toName, 60) } : {}) };
 }
 
 function goal(g) {
@@ -90,6 +92,23 @@ function expectedLine(l) {
   if (amount === null || !validISODate(l.date)) return null;
   const name = (str(l.name ?? '', 60) ?? '').trim();
   return { name: name || 'Expected income', amount, date: l.date, repeat: l.repeat === 'Monthly' ? 'Monthly' : 'Once' };
+}
+
+// The choices that travel with a backup. The PIN, saved exchange rates and reminders about backups stay on their own phone.
+function settings(s) {
+  const out = {};
+  if (!isObj(s)) return out;
+  if (code(s.currency)) out.currency = code(s.currency);
+  if (code(s.homeCurrency)) out.homeCurrency = code(s.homeCurrency);
+  for (const k of ['showAll', 'budgetRollover', 'reportsEnabled', 'glass']) if (typeof s[k] === 'boolean') out[k] = s[k];
+  if (Number.isInteger(s.reportDay) && s.reportDay >= 1 && s.reportDay <= 28) out.reportDay = s.reportDay;
+  if (num(s.glassLevel) !== null && s.glassLevel >= 0 && s.glassLevel <= 100) out.glassLevel = s.glassLevel;
+  if (typeof s.look === 'string' && /^[a-z]{3,12}$/.test(s.look)) out.look = s.look;
+  if (['light', 'dark', 'auto'].includes(s.theme)) out.theme = s.theme;
+  if (idOf(s.lastAccount)) out.lastAccount = s.lastAccount;
+  if (Array.isArray(s.owedIgnore)) out.owedIgnore = s.owedIgnore.filter((x) => idOf(x)).slice(0, 2000);
+  if (Array.isArray(s.reportsSeen)) out.reportsSeen = s.reportsSeen.filter((x) => typeof x === 'string' && /^\d{4}-\d{2}$/.test(x)).slice(0, 600);
+  return out;
 }
 
 function owedItem(d) {
@@ -133,6 +152,7 @@ export function cleanBackup(parsed, newId) {
     goals: list(parsed.goals, goal, skipped, 'goals', 500),
     owed: list(parsed.owed, owedItem, skipped, 'owed', 20000),
     merchants: {},
+    settings: settings(parsed.settings),
     receipts: receiptMap(parsed.receipts),
   };
   for (const r of data.rules) if (!r.id) r.id = newId();

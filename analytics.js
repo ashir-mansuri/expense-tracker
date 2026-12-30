@@ -26,6 +26,11 @@ export function fmtMoney(amount, code) {
     return `${code} ${amount.toFixed(2)}`;
   }
 }
+// For averages, comparisons and expectations: from a thousand up, the small change says nothing.
+export function fmtRound(amount, code) {
+  if (Math.abs(amount) < 1000) return fmtMoney(amount, code);
+  try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: code, maximumFractionDigits: 0 }).format(amount); } catch { return fmtMoney(amount, code); }
+}
 export function fmtSigned(amount, code) {
   const text = fmtMoney(Math.abs(amount), code);
   if (amount > 0.004) return '+' + text;
@@ -133,34 +138,53 @@ function spentByCategory(items, key) {
   return m;
 }
 
-// Average monthly spending over the previous `n` months that have any data.
-function averagePrevious(items, key, n = 3) {
-  const totals = totalsByMonth(items);
-  let cursor = prevKey(key), sum = 0, count = 0;
-  for (let i = 0; i < n; i++) {
-    const v = totals.get(keyStr(cursor));
-    if (v && (v.income || v.expense)) { sum += v.expense; count += 1; }
-    cursor = prevKey(cursor);
+export const median = (list) => { const a = [...list].sort((x, y) => x - y), n = a.length; return n ? (n % 2 ? a[(n - 1) / 2] : (a[n / 2 - 1] + a[n / 2]) / 2) : 0; };
+
+// Earlier months to compare with, newest first. The very first month is left out when recording began part-way through it.
+export function fullMonths(items, key, n = 6) {
+  const have = new Set(items.map((t) => t.date.slice(0, 7)));
+  const first = items.reduce((m, t) => (t.date < m ? t.date : m), '9999-99-99');
+  const out = [];
+  let cursor = prevKey(key);
+  for (let i = 0; i < n; i++, cursor = prevKey(cursor)) {
+    const ks = keyStr(cursor);
+    if (ks < first.slice(0, 7)) break;
+    if (have.has(ks) && !(ks === first.slice(0, 7) && +first.slice(8, 10) > 5)) out.push(cursor);
   }
-  return count ? { average: sum / count, months: count } : null;
+  return out;
 }
 
-// Where the month is heading, and what is safe to spend per day until it ends.
-export function forecast(items, key, budgetList, now = new Date()) {
+// The month as a running total, next to how earlier months ran, and from today on where it is likely to end.
+//  run      what was spent up to each day         typical  lowest, middle and highest of the earlier months by each day
+//  ahead    the same three for the days to come: today's total plus what earlier months still spent from this day on
+export function pace(items, key, now = new Date()) {
+  const dim = daysInMonth(key), isNow = keyEq(key, keyOf(toISODate(now))), day = isNow ? now.getDate() : dim;
+  const running = (k) => { let sum = 0; return dailyTotals(items, k).map((d) => (sum += d.total)); };
+  const at = (r, d) => r[(d >= dim ? r.length : Math.min(d, r.length)) - 1]; // the last day lines up with their last day
+  const run = running(key), months = fullMonths(items, key), past = months.map(running);
+  const spread = (v) => ({ lo: Math.min(...v), mid: median(v), hi: Math.max(...v) });
+  const typical = past.length >= 2 ? run.map((_, i) => spread(past.map((r) => at(r, i + 1)))) : null;
+  const spent = run[day - 1], ahead = [];
+  for (let d = day + 1; d <= dim; d++) {
+    const known = run[d - 1] - spent; // entries already dated later this month
+    const rest = past.length ? spread(past.map((r) => at(r, d) - at(r, day))) : day >= 5 ? spread([(spent / day) * (d - day)]) : null;
+    if (!rest) break;
+    ahead.push({ lo: spent + Math.max(known, rest.lo), mid: spent + Math.max(known, rest.mid), hi: spent + Math.max(known, rest.hi) });
+  }
+  const end = ahead.length ? ahead[ahead.length - 1] : { lo: spent, mid: spent, hi: spent };
+  return { dim, day, isNow, run, spent, months: past.length, typical, ahead, end, usualNow: past.length ? median(past.map((r) => at(r, day))) : null, usualTotal: past.length ? median(past.map((r) => r[r.length - 1])) : null };
+}
+
+// Where the month is heading, and what is safe to spend a day until it ends. Today counts as one of the days, and it is
+// never more than the money that is left (`balance`, when there was income).
+export function forecast(items, key, budgetList, now = new Date(), balance = null) {
   if (!keyEq(key, currentKey())) return null;
-  const dim = daysInMonth(key), day = Math.max(now.getDate(), 1), daysLeft = dim - day;
-  const spent = items.filter((t) => t.type === 'Expense' && inMonth(t, key)).reduce((a, t) => a + t.amount, 0);
-  const prev = averagePrevious(items, key);
-  const pace = (spent / day) * dim;
-  // early in the month the pace is noisy, so lean on the recent average until ~10 days are in
-  const w = Math.min(day / 10, 1);
-  const projected = prev ? pace * w + prev.average * (1 - w) : pace;
-  let reference = null, basis = null;
-  if (budgetList.length) { reference = budgetList.reduce((a, b) => a + b.limit, 0); basis = 'budgets'; }
-  else if (prev) { reference = prev.average; basis = 'average'; }
-  const spentInRef = basis === 'budgets' ? budgetList.reduce((a, b) => a + b.spent, 0) : spent;
-  const safePerDay = reference !== null && daysLeft > 0 ? Math.max(0, (reference - spentInRef) / daysLeft) : null;
-  return { spent, projected, daysLeft, reference, basis, safePerDay, overReference: reference !== null && projected > reference };
+  const p = pace(items, key, now), daysLeft = p.dim - p.day;
+  let reference = null, basis = null, left = null;
+  if (budgetList.length) { basis = 'budgets'; reference = budgetList.reduce((a, b) => a + b.limit, 0); left = reference - budgetList.reduce((a, b) => a + b.spent, 0); }
+  else if (p.usualTotal !== null) { basis = 'average'; reference = p.usualTotal; left = reference - p.spent; }
+  if (left !== null && balance !== null) left = Math.min(left, balance);
+  return { spent: p.spent, projected: p.end.mid, low: p.end.lo, high: p.end.hi, months: p.months, daysLeft, reference, basis, safePerDay: left === null ? null : Math.max(0, left / (daysLeft + 1)) };
 }
 
 // Things worth a second look this month: a category far above its usual level, or one very large payment.
@@ -194,38 +218,45 @@ export function alerts(items, key, limit = 3) {
   return out.sort((a, b) => b.impact - a.impact).slice(0, limit);
 }
 
-// Payments that repeat with the same amount at a steady interval.
-export function subscriptions(items, rules) {
+// Payments that repeat at a steady interval. A new price is followed (`was` is the old one), and a payment that has not come
+// for one and a half periods counts as stopped, so it is not added up any more.
+const PERIOD = { Weekly: 7, Monthly: 30.44, Yearly: 365.25 };
+export const payeeKey = (t) => normalise(t.desc) || '#' + t.category.toLowerCase();
+export function subscriptions(items, rules, now = new Date()) {
   const groups = new Map();
   for (const t of items) {
     if (t.type !== 'Expense') continue;
-    const k = normalise(t.desc) || ('#' + t.category.toLowerCase());
+    const k = payeeKey(t);
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(t);
   }
-  const out = [];
-  for (const [, list] of groups) {
+  const near = (a, b) => Math.abs(a - b) <= Math.max(b * 0.03, 0.5);
+  const today = parseISODate(toISODate(now)), out = [];
+  for (const [key, list] of groups) {
     if (list.length < 3) continue;
-    const sorted = [...list].sort((a, b) => (a.date < b.date ? -1 : 1));
-    const amounts = sorted.map((t) => t.amount).sort((a, b) => a - b);
-    const median = amounts[Math.floor(amounts.length / 2)];
-    const steady = sorted.filter((t) => Math.abs(t.amount - median) <= Math.max(median * 0.03, 0.5));
+    const sorted = [...list].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    const alike = (amount) => sorted.filter((t) => near(t.amount, amount));
+    let steady = alike(sorted[sorted.length - 1].amount), was = null;
+    const before = sorted.filter((t) => t.date < steady[0].date);
+    if (before.length >= 2) {
+      const old = median(before.map((t) => t.amount)), same = before.filter((t) => near(t.amount, old)), next = steady[0].amount;
+      if (same.length >= 2 && same.length >= before.length * 0.7 && next / old > 0.5 && next / old < 2) { was = old; steady = [...same, ...steady]; }
+    }
+    if (steady.length < 3) { was = null; steady = alike(median(sorted.map((t) => t.amount))); }
     if (steady.length < 3) continue;
-    const gaps = [];
-    for (let i = 1; i < steady.length; i++) gaps.push((parseISODate(steady[i].date) - parseISODate(steady[i - 1].date)) / 86400000);
-    gaps.sort((a, b) => a - b);
-    const gap = gaps[Math.floor(gaps.length / 2)];
-    let frequency = null;
-    if (gap >= 26 && gap <= 35) frequency = 'Monthly';
-    else if (gap >= 6 && gap <= 8) frequency = 'Weekly';
-    else if (gap >= 355 && gap <= 375) frequency = 'Yearly';
-    if (!frequency) continue;
-    const last = steady[steady.length - 1];
-    const hasRule = rules.some((r) => r.active && r.type === 'Expense' && r.category === last.category && Math.abs(r.amount - median) <= Math.max(median * 0.03, 0.5) && r.currency === last.currency);
-    const monthly = frequency === 'Monthly' ? median : frequency === 'Weekly' ? (median * 52) / 12 : median / 12;
-    out.push({ desc: last.desc || last.category, category: last.category, amount: median, currency: last.currency, frequency, count: steady.length, lastDate: last.date, monthly, hasRule });
+    const gaps = steady.slice(1).map((t, i) => (parseISODate(t.date) - parseISODate(steady[i].date)) / 86400000), gap = median(gaps);
+    const frequency = gap >= 26 && gap <= 35 ? 'Monthly' : gap >= 6 && gap <= 8 ? 'Weekly' : gap >= 355 && gap <= 375 ? 'Yearly' : null;
+    if (!frequency || gaps.filter((g) => Math.abs(g - gap) <= gap * 0.25).length < gaps.length * 0.6) continue;
+    const last = steady[steady.length - 1], amount = last.amount;
+    const monthly = frequency === 'Monthly' ? amount : frequency === 'Weekly' ? (amount * 52) / 12 : amount / 12;
+    out.push({
+      key, desc: last.desc || last.category, category: last.category, amount, was, currency: last.currency, frequency, count: steady.length, lastDate: last.date, monthly,
+      stopped: (today - parseISODate(last.date)) / 86400000 > PERIOD[frequency] * 1.5,
+      next: frequency === 'Yearly' ? stepDate(last.date, 'Monthly', 12) : stepDate(last.date, frequency, 1),
+      hasRule: rules.some((r) => r.active && r.type === 'Expense' && r.category === last.category && near(r.amount, amount) && r.currency === last.currency),
+    });
   }
-  return out.sort((a, b) => b.monthly - a.monthly);
+  return out.sort((a, b) => a.stopped - b.stopped || b.monthly - a.monthly);
 }
 
 // ---- Goal planner: how much to save and earn each month, whether income is enough, and when the goal is likely to be reached.
@@ -249,12 +280,14 @@ export function expectedEvents(lines, fromISO, toISO) {
   return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }
 
-export function goalPlan(g, transactions, now = new Date()) {
+// `used` is money already counted for another goal, `reserved` what other goals need from each month, `wait` the months until
+// this one gets its turn (see goalPlans). `extra` is a what-if: that much more saved each month.
+export function goalPlan(g, transactions, now = new Date(), { used = 0, reserved = 0, wait = 0, extra = 0 } = {}) {
   const today = toISODate(now);
   const mine = transactions.filter((t) => t.currency === g.currency);
   const opening = Number(g.opening) > 0 ? Number(g.opening) : 0;
   const recorded = mine.filter((t) => t.date >= (g.startDate || '')).reduce((a, t) => a + (t.type === 'Income' ? t.amount : -t.amount), 0);
-  const raw = opening + recorded;
+  const raw = opening + recorded - used;
   const saved = Math.max(raw, 0);
   const remaining = Math.max(g.target - raw, 0);
   // What you usually earn and spend: the last 3 full months that have entries.
@@ -267,13 +300,15 @@ export function goalPlan(g, transactions, now = new Date()) {
     cursor = prevKey(cursor);
   }
   const hasHistory = n > 0;
-  const usualIncome = n ? inc / n : 0, usualExpense = n ? exp / n : 0, usualSave = usualIncome - usualExpense;
+  const usualIncome = n ? inc / n : 0, usualExpense = n ? exp / n : 0, keeps = usualIncome - usualExpense + extra, usualSave = keeps > 0 ? Math.max(keeps - reserved, 0) : keeps;
   const bySource = new Map();
   for (const t of mine) if (t.type === 'Income' && keys.includes(t.date.slice(0, 7))) bySource.set(t.category, (bySource.get(t.category) || 0) + t.amount);
   const sources = [...bySource.entries()].map(([name, total]) => ({ name, perMonth: total / n })).sort((a, b) => b.perMonth - a.perMonth).slice(0, 3);
   // Expected extra income, counted only from today on.
   const hasDeadline = !!g.deadline;
-  const monthsLeft = hasDeadline ? Math.max((parseISODate(g.deadline) - now) / (MONTH_DAYS * DAY_MS), 0.1) : null;
+  const passed = hasDeadline && g.deadline < today;
+  const monthsLeft = hasDeadline ? Math.max((parseISODate(g.deadline) - now) / (MONTH_DAYS * DAY_MS), 0) : null;
+  const per = hasDeadline ? Math.max(monthsLeft, 1) : 1; // with less than a month to go, everything is counted for that time, not blown up to a month
   const events = expectedEvents(g.income, today, addDaysISO(today, 3650));
   const inPeriod = hasDeadline ? events.filter((e) => e.date <= g.deadline) : events;
   const expectedInPeriod = inPeriod.reduce((a, e) => a + e.amount, 0);
@@ -284,14 +319,14 @@ export function goalPlan(g, transactions, now = new Date()) {
     for (let m = 1; m <= 120; m++) {
       const iso = addDaysISO(today, Math.round(m * MONTH_DAYS));
       while (k < events.length && events[k].date <= iso) { lump += events[k].amount; k++; }
-      if (usualSave * m + lump >= remaining - 0.005) { finishISO = iso; finishMonths = m; break; }
+      if (usualSave * Math.max(m - wait, 0) + lump >= remaining - 0.005) { finishISO = iso; finishMonths = m; break; }
     }
   }
   let needSave = null, needEarn = null, expectedPerMonth = 0, projectedSave = usualSave, gap = null, enough = null;
-  if (hasDeadline && remaining > 0) {
-    needSave = remaining / monthsLeft;
-    expectedPerMonth = expectedInPeriod / monthsLeft;
-    projectedSave = usualSave + expectedPerMonth;
+  if (hasDeadline && !passed && remaining > 0) {
+    needSave = remaining / per;
+    expectedPerMonth = expectedInPeriod / per;
+    projectedSave = (usualSave * monthsLeft) / per + expectedPerMonth;
     needEarn = needSave + usualExpense;
     gap = needSave - projectedSave;
     enough = gap <= 0.5;
@@ -299,22 +334,52 @@ export function goalPlan(g, transactions, now = new Date()) {
   const f = (x) => fmtMoney(x, g.currency);
   let status = 'started', detail = '';
   if (remaining === 0) { status = 'done'; detail = 'Goal reached'; }
+  else if (passed) { status = 'behind'; detail = `The deadline has passed, ${f(remaining)} to go`; }
+  else if (hasDeadline && monthsLeft < 1) { status = !hasHistory && !expectedInPeriod ? 'started' : enough ? 'on-track' : 'behind'; detail = `${enough ? 'On track' : 'Needs'}${enough ? ', ' : ' '}${f(remaining)}${enough ? ' to go' : ''} by ${fmtDay(g.deadline)}`; }
   else if (hasDeadline) {
     if (!hasHistory && !expectedInPeriod) detail = `Needs ${f(needSave)}/month`;
     else { status = enough ? 'on-track' : 'behind'; detail = `${enough ? 'On track' : 'Behind'} · needs ${f(needSave)}/month, saving ${f(Math.max(projectedSave, 0))}/month`; }
   } else if (finishISO) {
     status = 'on-track'; detail = `Around ${fmtMonthYear(finishISO)} · about ${finishMonths} ${finishMonths === 1 ? 'month' : 'months'} to go`;
-  } else if (hasHistory) { status = 'behind'; detail = 'Not saving each month yet'; }
+  } else if (hasHistory && keeps > 0 && (reserved > 0 || wait > 0)) detail = 'Your other goals come first';
+  else if (hasHistory) { status = 'behind'; detail = 'Not saving each month yet'; }
   else detail = 'Add income and expenses to see a forecast';
-  return { today, raw, saved, remaining, hasHistory, months: n, usualIncome, usualExpense, usualSave, sources, hasDeadline, monthsLeft,
+  return { today, raw, saved, used, passed, remaining, hasHistory, months: n, usualIncome, usualExpense, usualSave, sources, hasDeadline, monthsLeft,
     expectedInPeriod, expectedCount: inPeriod.length, expectedPerMonth, needSave, needEarn, projectedSave, gap, enough, finishISO, finishMonths, status, detail };
+}
+
+// Several goals share the same money, so none of it is counted twice: the nearest deadline is filled first, then the next, and
+// goals without a deadline come last, oldest first. The same order holds for what you save from now on.
+export function goalPlans(goals, transactions, now = new Date(), extra = 0) {
+  const out = new Map(), groups = new Map();
+  for (const g of goals) { if (!groups.has(g.currency)) groups.set(g.currency, []); groups.get(g.currency).push(g); }
+  for (const [currency, list] of groups) {
+    const mine = transactions.filter((t) => t.currency === currency);
+    const kept = (from) => mine.reduce((a, t) => (t.date >= (from || '') ? a + (t.type === 'Income' ? t.amount : -t.amount) : a), 0);
+    // what you kept in each stretch between two goals' starting days; a goal draws on the stretches since its own start
+    const starts = [...new Set(list.map((g) => g.startDate || ''))].sort(), left = starts.map((s, i) => kept(s) - (i + 1 < starts.length ? kept(starts[i + 1]) : 0));
+    left.forEach((x, i) => { for (let j = i - 1; j >= 0 && left[i] < 0; j--) if (left[j] > 0) { const y = Math.min(left[j], -left[i]); left[j] -= y; left[i] += y; } }); // overspending later on ate into what was kept before
+    let reserved = 0, wait = 0;
+    list.sort((a, b) => ((a.deadline || '9999') < (b.deadline || '9999') ? -1 : (a.deadline || '9999') > (b.deadline || '9999') ? 1 : (a.createdAt || 0) - (b.createdAt || 0)));
+    for (const g of list) {
+      const from = starts.indexOf(g.startDate || ''), free = Math.min(kept(g.startDate), left.slice(from).reduce((a, x) => a + x, 0)), used = Math.max(0, kept(g.startDate) - free);
+      const p = goalPlan(g, transactions, now, { used, reserved, wait: g.deadline ? 0 : wait, extra });
+      out.set(g.id, p);
+      let take = Math.max(0, Math.min(free, g.target - Math.max(Number(g.opening) || 0, 0)));
+      for (let i = from; i < left.length && take > 0; i++) { const x = Math.min(Math.max(left[i], 0), take); left[i] -= x; take -= x; }
+      if (p.remaining > 0 && g.deadline && !p.passed) reserved += Math.min(Math.max(p.needSave - p.expectedPerMonth, 0), Math.max(p.usualSave, 0));
+      else if (p.remaining > 0 && !g.deadline) wait = p.finishMonths || Infinity;
+    }
+  }
+  return out;
 }
 
 // Progress of each savings goal, for the Home card and the list in More.
 export function goalProgress(goals, transactions, now = new Date()) {
+  const plans = goalPlans(goals, transactions, now);
   return goals.map((g) => {
-    const p = goalPlan(g, transactions, now);
-    return { ...g, saved: p.saved, progress: Math.max(0, Math.min(p.raw / g.target, 1)), remaining: p.remaining, perMonth: p.usualSave, status: p.status, detail: p.detail, plan: p };
+    const p = plans.get(g.id);
+    return { ...g, saved: Math.min(p.saved, g.target), progress: Math.max(0, Math.min(p.raw / g.target, 1)), remaining: p.remaining, perMonth: p.usualSave, status: p.status, detail: p.detail, plan: p };
   });
 }
 
@@ -325,8 +390,11 @@ export function upcomingBills(rules, days = 14) {
   const out = [];
   for (const r of rules) {
     if (!r.active) continue;
-    const due = nextDue(r);
-    if (due >= today && due <= limit) out.push({ rule: r, due, inDays: Math.round((parseISODate(due) - parseISODate(today)) / 86400000) });
+    for (let n = r.occurrences + 1, i = 0; i < 40; n++, i++) { // a weekly payment falls due more than once
+      const due = stepDate(r.startDate, r.frequency, n);
+      if (due > limit) break;
+      if (due >= today) out.push({ rule: r, due, inDays: Math.round((parseISODate(due) - parseISODate(today)) / 86400000) });
+    }
   }
   return out.sort((a, b) => (a.due < b.due ? -1 : 1));
 }
@@ -392,9 +460,9 @@ export function dailyTotals(items, key) {
   return Array.from({ length: n }, (_, i) => ({ day: i + 1, total: totals[i + 1] }));
 }
 
-export function movers(current, items, prev, limit = 5) {
+export function movers(current, items, prev, limit = 5, upTo = 31) {
   const before = new Map();
-  for (const t of items) if (t.type === 'Expense' && inMonth(t, prev)) before.set(t.category, (before.get(t.category) || 0) + t.amount);
+  for (const t of items) if (t.type === 'Expense' && inMonth(t, prev) && +t.date.slice(8, 10) <= upTo) before.set(t.category, (before.get(t.category) || 0) + t.amount);
   const now = new Map(current.map((c) => [c.name, c.total]));
   const names = new Set([...before.keys(), ...now.keys()]);
   return [...names].map((name) => ({ name, now: now.get(name) || 0, before: before.get(name) || 0 }))
@@ -411,22 +479,22 @@ export function insights(items, categories, key, currency, now = new Date(), { r
   const isCurrent = keyEq(key, currentKey());
   const dim = daysInMonth(key);
   const daysCounted = isCurrent ? Math.max(now.getDate(), 1) : dim;
+  const partial = isCurrent && daysCounted < dim, upTo = partial ? daysCounted : 31; // part of a month is compared with the same days of the last one
+  s.previousSame = partial ? items.reduce((a, t) => (t.type === 'Expense' && inMonth(t, prevKey(key)) && +t.date.slice(8, 10) <= upTo ? a + t.amount : a), 0) : s.previousExpense;
   const result = {
-    key, summary: s, isCurrentMonth: isCurrent, daysCounted, daysInMonth: dim,
+    key, summary: s, isCurrentMonth: isCurrent, partial, daysCounted, daysInMonth: dim,
     perDay: daysCounted > 0 ? s.expense / daysCounted : 0,
-    projectedExpense: isCurrent && daysCounted > 0 ? (s.expense / daysCounted) * dim : s.expense,
     savingsRate: s.income > 0 ? Math.max(Math.min(s.balance / s.income, 1), -1) : 0,
     weekdays: weekdayAverages(items, key, daysCounted),
     daily: dailyTotals(items, key),
-    movers: movers(s.expenseByCategory, items, prevKey(key)),
+    movers: movers(s.expenseByCategory, items, prevKey(key), 5, upTo),
     balanceTrend: trend(items, key),
     streak: positiveStreak(items, key),
     budgets: budgetList,
-    forecast: forecast(items, key, budgetList, now),
+    forecast: forecast(items, key, budgetList, now, s.income > 0 ? s.balance : null),
     alerts: alerts(items, key),
   };
   result.sentences = sentences(result, currency);
-  result.tiles = tiles(result, currency);
   return result;
 }
 
@@ -443,11 +511,10 @@ export function sentences(ins, currency) {
   else lines.push(`In ${title} you spent ${money(s.expense)} with no income recorded.`);
 
   const prevShort = keyShort(prevKey(ins.key));
-  if (s.previousExpense > 0) {
-    const change = (s.expense - s.previousExpense) / s.previousExpense;
-    if (Math.abs(change) < 0.03) lines.push(`Spending was about the same as ${prevShort}.`);
-    else if (change > 0) lines.push(`That is ${pct(change)} more spending than ${prevShort} (${money(s.previousExpense)}).`);
-    else lines.push(`That is ${pct(change)} less spending than ${prevShort} (${money(s.previousExpense)}).`);
+  if (s.previousSame > 0) {
+    const change = (s.expense - s.previousSame) / s.previousSame, then = ins.partial ? `by the same day in ${prevShort}` : `in ${prevShort}`;
+    if (Math.abs(change) < 0.03) lines.push(ins.partial ? `Spending is about where it was on the same day in ${prevShort}.` : `Spending was about the same as in ${prevShort}.`);
+    else lines.push(`That is ${pct(change)} ${change > 0 ? 'more' : 'less'} than ${then} (${money(s.previousSame)}).`);
   }
 
   const top = s.expenseByCategory.slice(0, 2);
@@ -462,23 +529,19 @@ export function sentences(ins, currency) {
     lines.push(`The largest single expense was ${l.desc || l.category}, ${money(l.amount)} on ${fmtDay(l.date)}.`);
   }
 
-  if (ins.isCurrentMonth && ins.daysCounted < ins.daysInMonth) {
-    const f = ins.forecast;
-    let line = `You are spending about ${money(ins.perDay)} a day; the month is heading for about ${money(f ? f.projected : ins.projectedExpense)}`;
-    if (f && f.safePerDay !== null) {
-      if (f.safePerDay > 0) line += `, so ${money(f.safePerDay)} a day is safe to spend ${f.basis === 'budgets' ? 'within your budgets' : 'to match your usual month'}`;
-      else line += `, already past ${f.basis === 'budgets' ? 'your budgets' : 'your usual month'} (${money(f.reference)})`;
-    }
+  const f = ins.partial ? ins.forecast : null;
+  if (f) {
+    let line = `The month is heading for about ${money(f.projected)}`;
+    if (f.safePerDay !== null) line += f.safePerDay > 0 ? `. ${money(f.safePerDay)} a day is safe to spend ${f.basis === 'budgets' ? 'within your budgets' : 'to match your usual month'}` : `, with ${f.basis === 'budgets' ? 'your budgets' : 'a usual month'} (${money(f.reference)}) already used up`;
     lines.push(line + '.');
-  }
-  else {
+  } else {
     const busiest = ins.weekdays.reduce((a, b) => (b.average > a.average ? b : a), ins.weekdays[0]);
-    if (busiest && busiest.average > 0) lines.push(`You spent about ${money(ins.perDay)} a day, most of it on ${WEEKDAYS[busiest.weekday]}s.`);
+    if (busiest && busiest.average > 0) lines.push(`You spent about ${money(ins.perDay)} a day. ${WEEKDAYS[busiest.weekday]}s cost the most, about ${money(busiest.average)} each.`);
   }
 
   if (ins.budgets.length) {
-    const over = ins.budgets.filter((b) => b.ratio > 1);
-    if (!over.length) lines.push(`All ${ins.budgets.length} budgets stayed within their limits.`);
+    const over = ins.budgets.filter((b) => b.remaining < -0.004);
+    if (!over.length) lines.push(ins.budgets.length === 1 ? `Your ${ins.budgets[0].name} budget is within its limit.` : `All ${ins.budgets.length} budgets are within their limits.`);
     else lines.push(`Over budget: ${over.slice(0, 2).map((b) => b.name).join(' and ')}${over.length > 2 ? ` and ${over.length - 2} more` : ''}.`);
   }
 
@@ -486,33 +549,9 @@ export function sentences(ins, currency) {
 
   const mover = ins.movers[0];
   if (mover && Math.abs(mover.change) >= Math.max(s.expense * 0.05, 1)) {
-    lines.push(mover.change > 0 ? `${mover.name} rose the most, up ${money(mover.change)} from last month.` : `${mover.name} fell the most, down ${money(-mover.change)} from last month.`);
+    lines.push(mover.change > 0 ? `${mover.name} rose the most, up ${money(mover.change)} from ${ins.partial ? 'the same days ' : ''}last month.` : `${mover.name} fell the most, down ${money(-mover.change)} from ${ins.partial ? 'the same days ' : ''}last month.`);
   }
   return lines;
-}
-
-export function tiles(ins, currency) {
-  const s = ins.summary;
-  if (s.count === 0) return [];
-  const out = [];
-  const f = ins.forecast;
-  if (f && ins.daysCounted < ins.daysInMonth) {
-    out.push({ icon: 'gauge', value: fmtMoney(f.projected, currency), label: 'Month forecast', tint: f.overReference || (s.income > 0 && f.projected > s.income) ? 'bad' : 'neutral' });
-    if (f.safePerDay !== null) out.push({ icon: 'leaf', value: fmtMoney(f.safePerDay, currency), label: `Safe to spend / day`, tint: f.safePerDay > 0 ? 'good' : 'bad' });
-  }
-  out.push({ icon: 'calendar', value: fmtMoney(ins.perDay, currency), label: 'Spent per day', tint: 'neutral' });
-  if (ins.streak >= 2) out.push({ icon: 'flame', value: `${ins.streak} months`, label: 'Streak with money left', tint: 'good' });
-  if (s.previousExpense > 0) {
-    const change = (s.expense - s.previousExpense) / s.previousExpense;
-    const flat = Math.abs(change) <= 0.005;
-    out.push({ icon: flat ? 'equal' : change > 0 ? 'up' : 'down', value: flat ? 'Same' : (change > 0 ? '+' : '−') + fmtPct(Math.abs(change)), label: 'vs last month', tint: flat ? 'neutral' : change > 0 ? 'bad' : 'good' });
-  }
-  const top = s.expenseByCategory[0];
-  if (top) out.push({ icon: 'tag', value: top.name, label: `${fmtPct(top.share)} of spending`, tint: 'neutral' });
-  if (s.largestExpense) out.push({ icon: 'up', value: fmtMoney(s.largestExpense.amount, currency), label: `Largest: ${s.largestExpense.desc || s.largestExpense.category}`, tint: 'neutral' });
-  if (s.income > 0) { const kept = Math.max(s.balance, 0) / s.income; out.push({ icon: 'leaf', value: fmtPct(kept), label: 'of income kept', tint: kept > 0 ? 'good' : 'bad' }); }
-  out.push({ icon: 'list', value: String(s.count), label: s.count === 1 ? 'transaction' : 'transactions', tint: 'neutral' });
-  return out;
 }
 
 // Icon name for a category from words in its name (mirrors the iOS version).

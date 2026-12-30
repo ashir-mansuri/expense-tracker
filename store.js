@@ -346,15 +346,23 @@ class Store {
     this.state.accounts.push(a); this.commit(); return a;
   }
   updateAccount(id, changes) { const a = this.state.accounts.find((x) => x.id === id); if (a) { Object.assign(a, changes); this.commit(); } }
+  // Transfers to or from it stay (with its name), so the balance of the other account is still right.
   deleteAccount(id) {
+    const gone = this.state.accounts.find((a) => a.id === id);
+    if (!gone) return;
     this.state.accounts = this.state.accounts.filter((a) => a.id !== id);
-    this.state.transfers = this.state.transfers.filter((t) => t.from !== id && t.to !== id);
-    for (const t of this.state.transactions) if (t.account === id) delete t.account;
+    const here = new Set(this.state.accounts.map((a) => a.id));
+    this.state.transfers = this.state.transfers.filter((t) => here.has(t.from) || here.has(t.to));
+    for (const t of this.state.transfers) { if (t.from === id) t.fromName = gone.name; if (t.to === id) t.toName = gone.name; }
+    for (const t of this.state.transactions) if (t.account === id) { delete t.account; delete t.accAmount; }
+    for (const r of this.state.rules) if (r.account === id) { delete r.account; delete r.accAmount; }
+    if (this.state.settings.lastAccount === id) this.state.settings.lastAccount = null;
     this.commit();
   }
   get transfers() { return this.state.transfers; }
-  addTransfer({ date, from, to, amount, currency, note = '' }) {
-    const t = { id: uid(), date, from, to, amount, currency, note, createdAt: Date.now() };
+  // toAmount: what arrived, in the other account's own currency (only when the two currencies differ)
+  addTransfer({ date, from, to, amount, currency, note = '', toAmount = null }) {
+    const t = { id: uid(), date, from, to, amount, currency, note, ...(toAmount > 0 ? { toAmount } : {}), createdAt: Date.now() };
     this.state.transfers.push(t); this.commit(); return t;
   }
   deleteTransfer(id) { this.state.transfers = this.state.transfers.filter((t) => t.id !== id); this.commit(); }
@@ -362,10 +370,18 @@ class Store {
     const a = this.state.accounts.find((x) => x.id === id);
     if (!a) return 0;
     let bal = a.opening || 0;
-    for (const t of this.state.transactions) if (t.account === id && t.currency === a.currency) bal += t.type === 'Income' ? t.amount : -t.amount;
-    for (const t of this.state.transfers) { if (t.from === id) bal -= t.amount; if (t.to === id) bal += t.amount; }
-    return bal;
+    // a payment in another currency counts with what the account itself was charged (accAmount), once that is known
+    for (const t of this.state.transactions) if (t.account === id) { const v = t.currency === a.currency ? t.amount : t.accAmount || 0; bal += t.type === 'Income' ? v : -v; }
+    for (const t of this.state.transfers) { if (t.from === id) bal -= t.amount; if (t.to === id) bal += t.toAmount ?? (t.currency === a.currency ? t.amount : this.inCurrency(t.amount, t.currency, a.currency) ?? 0); }
+    return Math.round(bal * 100) / 100;
   }
+  // with the saved exchange rates, or null when there are none
+  inCurrency(amount, from, to) {
+    const r = this.state.settings.rates?.rates;
+    return from === to ? amount : r?.[from] && r[to] ? Math.round((amount / r[from]) * r[to] * 100) / 100 : null;
+  }
+  // payments on this account whose amount in its own currency is not known yet
+  uncounted(id) { const a = this.state.accounts.find((x) => x.id === id); return a ? this.state.transactions.filter((t) => t.account === id && t.currency !== a.currency && !(t.accAmount > 0)).length : 0; }
 
   // ---- savings goals
   get goals() { return this.state.goals; }
@@ -433,6 +449,20 @@ class Store {
     this.commit();
   }
 
+  // Back on after a pause: the due day stays what it was. What fell due during the pause is not added afterwards.
+  resumeRule(id) {
+    const r = this.state.rules.find((x) => x.id === id);
+    if (!r) return;
+    r.active = true;
+    const today = todayISO();
+    for (let i = 0; i < 6000 && nextDue(r) < today; i++) r.occurrences += 1;
+    this.commit();
+  }
+  // Was this entry added by a recurring rule? (entries from before that was noted down are recognised by what they say)
+  fromRule(t) {
+    return !!t.rule || (!t.ref && !t.batch && this.state.rules.some((r) => r.type === t.type && r.category === t.category && r.currency === t.currency && Math.abs(r.amount - t.amount) < 0.005));
+  }
+
   deleteRule(id) {
     this.state.rules = this.state.rules.filter((r) => r.id !== id);
     this.commit();
@@ -444,9 +474,11 @@ class Store {
     return [t.date, t.type, t.category.toLowerCase(), cents, t.currency, (t.desc || '').toLowerCase()].join('|');
   }
 
-  insertRows(rows, defaultCurrency) {
+  // `known`: ids that are in the same file, so an entry already here is not taken for a second, identical one from the file.
+  insertRows(rows, defaultCurrency, known = null) {
     const counts = new Map();
     for (const t of this.state.transactions) {
+      if (known && known.has(t.id)) continue;
       const k = this.signature(t);
       counts.set(k, (counts.get(k) || 0) + 1);
     }
@@ -530,6 +562,19 @@ class Store {
     if (plan.parts.length) this.commit();
     return { applied: Math.round((amount - plan.leftover) * 100) / 100, leftover: plan.leftover, before };
   }
+  // Entries that had marked a debt as paid are being removed: those debts are open again. Undo with undoRepay(before).
+  reopenDebts(ids) {
+    const before = {}, people = [];
+    for (const d of this.state.owed) {
+      const back = (d.paid || []).filter((p) => p.txId && ids.has(p.txId));
+      if (!back.length) continue;
+      before[d.id] = JSON.parse(JSON.stringify(d.paid));
+      d.paid = d.paid.filter((p) => !back.includes(p));
+      people.push({ person: d.person, currency: d.currency, amount: Math.round(back.reduce((a, p) => a + p.amount, 0) * 100) / 100 });
+    }
+    if (people.length) this.commit();
+    return { before, people };
+  }
   undoRepay(before) {
     for (const [id, paid] of Object.entries(before || {})) { const d = this.state.owed.find((x) => x.id === id); if (d) d.paid = paid; }
     this.commit();
@@ -561,14 +606,17 @@ class Store {
     let parsed;
     try { parsed = JSON.parse(json); } catch { throw new Error('This file could not be read. Choose a backup that was saved from this app.'); }
     const { data, total } = cleanBackup(parsed, uid); // damaged rows are left out here, before anything is merged
-    const out = { transactions: 0, categories: 0, rules: 0, skipped: total };
+    const out = { transactions: 0, categories: 0, rules: 0, budgets: 0, settings: false, skipped: total };
+    // an app with nothing in it yet takes over the choices saved in the file; one in use keeps its own
+    if (!this.state.transactions.length && Object.keys(data.settings).length) { Object.assign(this.state.settings, data.settings); out.settings = true; }
     for (const c of data.categories) {
-      const exists = this.state.categories.some((x) => x.type === c.type && x.name.toLowerCase() === c.name.toLowerCase());
-      if (!exists) { this.state.categories.push(c); out.categories += 1; }
+      const here = this.state.categories.find((x) => x.type === c.type && x.name.toLowerCase() === c.name.toLowerCase());
+      if (!here) { this.state.categories.push(c); out.categories += 1; if (c.budget > 0) out.budgets += 1; }
+      else if (c.budget > 0 && !(here.budget > 0)) { here.budget = c.budget; here.budgetCurrency = c.budgetCurrency; out.budgets += 1; } // a budget set here is kept
     }
     const ids = new Set(this.state.transactions.map((t) => t.id));
     const rows = data.transactions.filter((t) => !ids.has(t.id));
-    const result = this.insertRows(rows, this.settings.currency);
+    const result = this.insertRows(rows, this.settings.currency, new Set(data.transactions.map((t) => t.id)));
     out.transactions = result.added;
     const ruleIds = new Set(this.state.rules.map((r) => r.id));
     for (const r of data.rules) {
@@ -614,25 +662,42 @@ export function nextDue(rule) {
   return stepDate(rule.startDate, rule.frequency, rule.occurrences + 1);
 }
 
+const nameParts = (s) => String(s || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2);
+const sameName = (t, rule) => { const a = nameParts(t.desc), b = nameParts(rule.desc); return a.length && b.length ? a.some((w) => b.includes(w)) : t.category === rule.category; };
+// A payment that is already in the list within three days of its due day (from a statement, say) is not added a second time.
 export function processRecurring() {
   const today = todayISO();
-  let added = 0;
+  let added = 0, matched = 0, learned = false;
   for (const rule of store.state.rules) {
     if (!rule.active) continue;
+    if (rule.account === undefined) { // rules made before accounts were remembered take the one of the entry they began with
+      const first = store.state.transactions.find((t) => t.account && t.date === rule.startDate && t.type === rule.type && t.category === rule.category && Math.abs(t.amount - rule.amount) < 0.005);
+      rule.account = first ? first.account : null;
+      learned = true;
+    }
     let guard = 0;
     while (nextDue(rule) <= today && guard < 240) {
       const date = nextDue(rule);
-      store.state.transactions.push({
-        id: uid(), createdAt: Date.now(), date, type: rule.type, category: rule.category,
-        amount: rule.amount, desc: rule.desc || '', currency: rule.currency,
-      });
+      const near = store.state.transactions.filter((t) => !t.rule && t.type === rule.type && t.currency === rule.currency && Math.abs(t.amount - rule.amount) < 0.005
+        && Math.abs(parseISODate(t.date) - parseISODate(date)) <= 3.1 * 86400000);
+      // the same name, or a bank entry (banks have their own names for things)
+      const there = near.find((t) => sameName(t, rule)) || near.find((t) => (t.batch || t.ref) && (t.category === rule.category || rule.frequency === 'Monthly'));
+      if (there) { there.rule = rule.id; matched += 1; }
+      else {
+        const acc = rule.account && store.state.accounts.some((a) => a.id === rule.account) ? rule.account : null;
+        store.state.transactions.push({
+          id: uid(), createdAt: Date.now(), date, type: rule.type, category: rule.category,
+          amount: rule.amount, desc: rule.desc || '', currency: rule.currency, rule: rule.id,
+          ...(acc ? { account: acc, ...(rule.accAmount > 0 ? { accAmount: rule.accAmount } : {}) } : {}), ...(rule.tags?.length ? { tags: [...rule.tags] } : {}),
+        });
+        added += 1;
+      }
       rule.occurrences += 1;
-      added += 1;
       guard += 1;
     }
   }
-  if (added) store.commit();
-  return added;
+  if (added || matched || learned) store.commit();
+  return { added, matched };
 }
 
 // ---- CSV
@@ -695,7 +760,8 @@ export function parseTime(text) {
 }
 
 export function parseAmount(text) {
-  let cleaned = (text || '').replace(/[^0-9.,-]/g, '');
+  // "Rs. 500": the currency goes first, together with its own dot, so that dot is never read as a decimal point
+  let cleaned = (text || '').replace(/[−–]/g, '-').replace(/[A-Za-z₹€$£]+\.?/g, ' ').replace(/[^0-9.,-]/g, '');
   if (!cleaned) return null;
   const hasDot = cleaned.includes('.');
   const hasComma = cleaned.includes(',');
