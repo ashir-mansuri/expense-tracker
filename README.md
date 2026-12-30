@@ -5,6 +5,10 @@ Everything stays on your phone. Nothing is sent anywhere, except a request for e
 
 Open it here: https://ashir-mansuri.github.io/expense-tracker/
 
+![Month, Activity, Insights and Plan in the iOS 27 theme](readme-screens.png)
+
+*Month, Activity, Insights and Plan in the iOS 27 theme, in Marigold. All amounts in the pictures are made-up examples.*
+
 ## Contents
 1. [Install it on an Android phone](#install-it-on-an-android-phone)
 2. [Install it on an iPhone](#install-it-on-an-iphone)
@@ -22,6 +26,8 @@ Open it here: https://ashir-mansuri.github.io/expense-tracker/
 14. [Files and credits](#files-and-credits)
 
 ## Install it on an Android phone
+
+![The app at Android phone size, in Fern](readme-android.png)
 
 Use **Chrome**. It is on almost every Android phone and installs web apps properly.
 
@@ -61,9 +67,17 @@ Good to know on iPhone
 4. **Set budgets.** Write `groceries budget 10,000`, or open **Plan** and tap *Edit* next to Budgets.
 5. **Save a backup.** The gear on Month, then *Backup and export*, then *Save full backup*.
 
+![Adding by hand, the + shortcuts, checking a statement, and saving a backup](readme-add-import.png)
+
+*Adding by hand, the shortcuts that grow out of the + button, checking a statement before it is added, and saving a backup.*
+
 ## The box: add or ask anything
 
 The box on Month understands what you type, paste or dictate with the microphone on your keyboard. It works on the phone, without internet, and no outside service is used. Nothing is saved until you tap the button, and everything you add can be undone.
+
+![The box: ideas to ask, an answer with a chart, a payment that repeats, and a split](readme-box.png)
+
+*Ideas to ask, an answer with a chart, a payment that repeats, and a split with two people.*
 
 | Write this | It does this |
 | --- | --- |
@@ -102,6 +116,10 @@ It follows rules, not a chat robot, so it knows your own categories, shops, peop
 - **Forms slide up from the bottom.** Drag one down, or flick it, to close it without saving.
 - **On a wide screen** the bottom bar becomes a sidebar with an *Add transaction* button, and Month has two columns.
 
+![Month on a computer, in Cobalt](readme-laptop.png)
+
+*Month on a computer, in Cobalt.*
+
 If your phone is set to *reduce transparency*, all glass turns solid. If it is set to *reduce motion*, the sliding and growing become short fades, and every gesture still has a button that does the same. The app also works with a keyboard and with screen readers.
 
 ## Insights
@@ -121,6 +139,14 @@ The gear on Month, then *Appearance*.
 - **Automatic, Light or Dark.** Automatic follows your phone.
 - **Six colours:** Marigold, Cobalt, Lagoon, Fern, Vermilion and Rose.
 
+![Marigold, Cobalt, Lagoon in dark, Fern, Vermilion and Rose in dark](readme-looks.png)
+
+*Marigold, Cobalt, Lagoon in dark, Fern, Vermilion and Rose in dark.*
+
+![Glass at Clear, in the middle and at Tinted, and the Solid theme](readme-glass.png)
+
+*Glass at Clear, in the middle (dark) and at Tinted, and the Solid theme.*
+
 In Chrome, Edge, Samsung Internet and other Chromium browsers, the bottom bar and the + button also bend what is behind their edges, like the rim of a lens. Safari (every iPhone browser) and Firefox cannot do this yet, so there the glass keeps its blur and its bright rim without the bend.
 
 ## What it can do
@@ -136,6 +162,10 @@ In Chrome, Edge, Samsung Internet and other Chromium browsers, the bottom bar an
 A goal answers one question: **what do I need to save each month to get there by a date?**
 
 The quick way is the box on Month: `save 90,000 for a laptop by June`. The full form is in **Plan**, under *Savings goals*.
+
+![The goal plan, with made-up amounts](readme-goal-plan.png)
+
+*The goal form with its plan. Made-up amounts.*
 
 1. Give the goal a **name** and a **target**.
 2. Optional: **Already saved**. Money you already have for this goal that is not in the app.
@@ -219,7 +249,7 @@ Everything sits in one flat folder, so it can be uploaded to GitHub with *Add fi
 | `sw.js` | Lets the app work without internet. Its version is `et-v21`; raise it whenever any file changes so phones pick up the new copy |
 | `manifest.webmanifest`, `icon-*.png`, `apple-touch-icon.png` | What the phone needs to install it |
 | `inter-*.woff`, `inter-license.txt` | Inter, the one font of the app |
-| `readme-*.png` | Pictures of earlier versions. The app does not use them |
+| `readme-*.png` | The pictures in this file |
 | `pdf.min.mjs`, `pdf.worker.min.mjs` | pdf.js, used only to read text PDFs on the phone |
 | `package.json`, `package-lock.json`, `oxlint.config.ts`, `.gitignore` | Only for checking the code on a computer (`npm install`, then `npm run lint`, using Cloudflare's Oxlint rules). The app does not use them |
 
